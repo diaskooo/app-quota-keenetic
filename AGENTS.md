@@ -20,7 +20,8 @@
 - `internal/usage` — rrd → активные минуты; `internal/policy` — правила → желаемые блокировки;
   `internal/enforce` — дифф профилей → команды; `internal/store` — конфиг, состояние дня, история; `internal/web` — HTTP API + статика;
   `internal/service` — цикл опроса (оркестрация пакетов выше), статус для API.
-- `deploy/` — init-скрипт Entware с супервизором (`S99appquota`), `install.sh` / `uninstall.sh` (входят в архив релиза), пример конфига;
+- `deploy/` — init-скрипт Entware с супервизором (`S99appquota`), `install.sh` / `uninstall.sh` (входят в архив релиза),
+  `ipk/` — сценарии пакета opkg (preinst/postinst/prerm/postrm, поведение как у install.sh/uninstall.sh), пример конфига;
   `tools/` — сбор фикстур, пробник M1, проверка конфига, `demo` — веб-интерфейс на синтетических данных без роутера.
 - `.github/workflows/` — CI (vet, `test -race`, сборка архива) и релиз по тегу `v*` (`build.ps1 package` → GitHub Releases).
 - Пакеты без глобального состояния; время передаётся как `func() time.Time` (фейковые часы в тестах).
@@ -46,6 +47,6 @@
 
 ## Команды
 - `pwsh ./build.ps1 test` — тесты; `vet` — go vet + gofmt; `build` — сборка под роутер в `dist/<arch>/appquota`;
-  `package` — архивы релиза `dist/appquota-<arch>.tar.gz`; `-Arch mipsel|aarch64` — одна архитектура;
+  `package` — архивы релиза `dist/appquota-<arch>.tar.gz` и пакеты `dist/appquota-<arch>.ipk`; `-Arch mipsel|aarch64` — одна архитектура;
   `deploy` — копирование на роутер (Entware SSH, порт 222, архитектура по `uname -m`).
 - `go run ./tools/demo` — интерфейс на http://127.0.0.1:8090 с синтетическими данными (проверка вёрстки, скриншоты).

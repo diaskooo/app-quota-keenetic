@@ -28,5 +28,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: appquota-archives
-          path: dist/appquota-*.tar.gz
+          path: |
+            dist/appquota-*.tar.gz
+            dist/appquota-*.ipk
           retention-days: 14

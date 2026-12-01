@@ -60,7 +60,14 @@ start)
 	if running; then echo "appquota: already running"; exit 0; fi
 	[ -x "$BIN" ] || { echo "appquota: $BIN not found"; exit 1; }
 	mkdir -p "$STATE_DIR" "$(dirname "$PIDFILE")"
-	supervise </dev/null >/dev/null 2>&1 &
+	# A daemon keeps none of the caller's descriptors: "supervise </dev/null >/dev/null &" would leave the
+	# shell's saved copies of stdout open (fd 10+ in busybox ash), and opkg passes its lock as fd 3. Holding
+	# the caller's output pipe makes "opkg install ... | ..." or an ssh session wait for the daemon forever.
+	(
+		exec </dev/null >/dev/null 2>&1
+		for fd in 3 4 5 6 7 8 9; do eval "exec $fd>&-"; done
+		supervise
+	) &
 	echo $! > "$PIDFILE"
 	echo "appquota: started ($MODE)"
 	;;

@@ -1,0 +1,29 @@
+#!/bin/sh
+# opkg: after the files are unpacked. Restores MODE= saved by preinst (a new install stays in dry-run),
+# creates an empty config on the first install and starts the service. Config and state are never touched.
+INIT=/opt/etc/init.d/S99appquota
+CONF=/opt/etc/appquota/config.json
+SAVE=/tmp/appquota-pkg.mode
+
+mode=dry-run
+[ -f "$SAVE" ] && mode=$(cat "$SAVE")
+rm -f "$SAVE"
+case "$mode" in run|dry-run) ;; *) mode=dry-run ;; esac
+sed -i "s/^MODE=[a-z-]*/MODE=$mode/" "$INIT"
+
+mkdir -p /opt/etc/appquota /opt/var/appquota
+if [ ! -f "$CONF" ]; then
+	cat > "$CONF" <<'EOF'
+{
+  "version": 1,
+  "enabled": true,
+  "groups": [],
+  "rules": []
+}
+EOF
+	echo "appquota: создан пустой $CONF — группы и правила настраиваются в веб-интерфейсе"
+fi
+
+echo "appquota $(/opt/sbin/appquota version), режим $mode"
+"$INIT" start
+exit 0

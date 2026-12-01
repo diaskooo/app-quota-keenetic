@@ -1,0 +1,7 @@
+#!/bin/sh
+# opkg remove: after the package files are deleted. State, pidfile and logs go too; the config with the
+# groups and rules is kept for a later reinstall (delete /opt/etc/appquota by hand if not needed).
+[ "$1" = "upgrade" ] && exit 0
+rm -rf /opt/var/appquota /opt/var/run/appquota.pid /tmp/appquota.log /tmp/appquota.log.1
+[ -f /opt/etc/appquota/config.json ] && echo "appquota: настройки оставлены в /opt/etc/appquota (удалите вручную, если не нужны)"
+exit 0

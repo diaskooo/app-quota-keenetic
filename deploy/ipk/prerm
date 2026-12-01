@@ -1,0 +1,21 @@
+#!/bin/sh
+# opkg remove: stop the service, then restore the hosts' NTCE filter profiles (remove the aq_* ones) and
+# the web proxies — the same as uninstall.sh. If the router refuses, the removal is aborted and nothing is
+# deleted: fix the error and run "opkg remove appquota" again.
+INIT=/opt/etc/init.d/S99appquota
+BIN=/opt/sbin/appquota
+
+[ -x "$INIT" ] && "$INIT" stop
+[ "$1" = "upgrade" ] && exit 0
+
+if [ -x "$BIN" ]; then
+	if ! "$BIN" uninstall -config /opt/etc/appquota/config.json -state-dir /opt/var/appquota; then
+		echo "appquota: не удалось восстановить профили устройств — пакет не удалён, сервис остановлен." >&2
+		echo "          Исправьте ошибку и повторите opkg remove appquota, или запустите сервис: $INIT start" >&2
+		exit 1
+	fi
+fi
+ndmc -c "no ip http proxy appquota" >/dev/null 2>&1
+ndmc -c "no ip http proxy appquota-lan" >/dev/null 2>&1
+ndmc -c "system configuration save" >/dev/null 2>&1
+exit 0

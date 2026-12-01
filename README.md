@@ -103,6 +103,16 @@ rm -rf appquota appquota-$A.tar.gz
 Архив распаковывается в `/opt/tmp`, а не в `/tmp`: `/tmp` на роутере находится в ОЗУ. Если архив не подходит
 к роутеру, `install.sh` остановится до установки и подскажет нужный.
 
+Или пакетом opkg — тогда appquota виден в `opkg list-installed`, а удаляется командой `opkg remove appquota`:
+```sh
+opkg update && opkg install curl
+mkdir -p /opt/tmp && cd /opt/tmp
+case "$(uname -m)" in aarch64) A=aarch64 ;; *) A=mipsel ;; esac
+curl -fLO https://github.com/diaskooo/app-quota-keenetic/releases/latest/download/appquota-$A.ipk
+opkg install ./appquota-$A.ipk && rm appquota-$A.ipk
+```
+Оба способа ставят одни и те же файлы; пакет можно поставить и поверх установки из архива.
+
 Устанавливаются `/opt/sbin/appquota`, init-скрипт `/opt/etc/init.d/S99appquota` (запускается при загрузке роутера,
 перезапускает сервис после сбоя), пустой конфиг `/opt/etc/appquota/config.json`. Сервис стартует в режиме **`dry-run`**
 («режим наблюдения»): считает минуты и показывает состояние правил, но роутер не меняет.
@@ -152,6 +162,8 @@ system configuration save
 - Обновление — те же команды, что в шаге 3: конфиг, состояние и выбранный режим (`run`/`dry-run`) сохраняются.
 - Удаление: `sh /opt/share/appquota/uninstall.sh` — снимает профили `aq_*`, удаляет прокси `appquota` и `appquota-lan`,
   файлы сервиса. Ваши собственные профили фильтра не меняются.
+- Установка пакетом: `opkg remove appquota` делает то же, но оставляет настройки в `/opt/etc/appquota`. Если роутер
+  не дал снять профили, пакет не удаляется (а сервис остаётся остановленным) — исправьте ошибку и повторите.
 
 ## Ограничения
 - Учёт по трафику: пауза не считается, фоновая подгрузка может добавить минуту. Точность — около минуты на сеанс.

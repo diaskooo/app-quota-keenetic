@@ -29,5 +29,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh release create "$GITHUB_REF_NAME" dist/appquota-mipsel.tar.gz dist/appquota-aarch64.tar.gz
+          dist/appquota-mipsel.ipk dist/appquota-aarch64.ipk
           --title "$GITHUB_REF_NAME" --generate-notes
           $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)

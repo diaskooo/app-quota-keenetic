@@ -1,0 +1,13 @@
+#!/bin/sh
+# opkg: before the files are unpacked (install or upgrade, also over an install.sh installation).
+# Stop the service (a running binary cannot be overwritten) and remember MODE= of the init script:
+# the package ships MODE=dry-run, postinst puts the remembered mode back.
+INIT=/opt/etc/init.d/S99appquota
+SAVE=/tmp/appquota-pkg.mode
+rm -f "$SAVE"
+if [ -f "$INIT" ]; then
+	mode=$(sed -n 's/^MODE=\([a-z-]*\).*/\1/p' "$INIT" | head -n 1)
+	case "$mode" in run|dry-run) echo "$mode" > "$SAVE" ;; esac
+	"$INIT" stop || true
+fi
+exit 0
