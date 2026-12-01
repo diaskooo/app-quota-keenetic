@@ -1,0 +1,17 @@
+[
+  {
+    "show": {
+      "running-config": {
+        "message": [
+          "ntce",
+          "    filter profile ntce-profile0 description tiktok",
+          "    filter assign interface Home ntce-profile0",
+          "!",
+          "service dhcp",
+          "service ntce",
+          "service ssh"
+        ]
+      }
+    }
+  }
+]

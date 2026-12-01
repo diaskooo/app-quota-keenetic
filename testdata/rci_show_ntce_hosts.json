@@ -1,0 +1,2328 @@
+[
+  {
+    "show": {
+      "ntce": {
+        "hosts": {
+          "host": [
+            {
+              "mac": "02:00:00:00:00:05",
+              "application": [
+                {
+                  "id-num": 559,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "google-play",
+                  "long": "Google Play (encrypted)",
+                  "group-id": 2086,
+                  "group-long": "App-Stores and OS Updates",
+                  "groupset-id": 6,
+                  "groupset-short-id": "filetransfering",
+                  "groupset-long-id": "File transfering",
+                  "rxbytes": 13168,
+                  "txbytes": 10402,
+                  "blocked": false
+                },
+                {
+                  "id-num": 719,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "google-apis",
+                  "long": "Google APIs (encrypted, google)",
+                  "group-id": 2052,
+                  "group-long": "Business",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 14590,
+                  "txbytes": 14954,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1284,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "xiaomi-services",
+                  "long": "Xiaomi Services (encrypted)",
+                  "group-id": 2085,
+                  "group-long": "Enterprise Services",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 5684,
+                  "txbytes": 1398,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2014,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "gstatic",
+                  "long": "GStatic (encrypted, google)",
+                  "group-id": 2073,
+                  "group-long": "Cloud and CDN Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 8727,
+                  "txbytes": 9917,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048601,
+                  "short": "dns",
+                  "long": "DNS",
+                  "group-id": 2060,
+                  "group-long": "Network Management",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 1097,
+                  "txbytes": 534,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048606,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "ssl",
+                  "long": "SSL (encrypted)",
+                  "group-id": 2069,
+                  "group-long": "Encrypted",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 117539445,
+                  "txbytes": 507695,
+                  "blocked": false
+                }
+              ],
+              "host": {
+                "mac": "02:00:00:00:00:05",
+                "via": "02:00:00:00:00:05",
+                "ip": "192.168.1.86",
+                "ip6": [],
+                "hostname": "device-0005",
+                "name": "device-0005",
+                "mws-backhaul": false,
+                "interface": {
+                  "id": "Bridge0",
+                  "name": "Home",
+                  "description": "Home network"
+                },
+                "dhcp": {
+                  "expires": 22093
+                },
+                "registered": true,
+                "access": "permit",
+                "schedule": "",
+                "policy": "",
+                "priority": 6,
+                "active": true,
+                "rxbytes": 0,
+                "txbytes": 0,
+                "link": "up",
+                "ssid": "redacted",
+                "ap": "WifiMaster1/AccessPoint0",
+                "psm": false,
+                "mld": false,
+                "authenticated": true,
+                "txrate": 867,
+                "ht": 80,
+                "mode": "11ac",
+                "gi": 400,
+                "rssi": -61,
+                "mcs": 9,
+                "txss": 2,
+                "ebf": true,
+                "dl-mu": true,
+                "_11": [
+                  "k",
+                  "r",
+                  "v"
+                ],
+                "security": "wpa2-psk",
+                "uptime": 3108,
+                "first-seen": 3108,
+                "last-seen": 10,
+                "traffic-shape": {
+                  "rx": 0,
+                  "tx": 0,
+                  "mode": "mac",
+                  "schedule": ""
+                }
+              }
+            },
+            {
+              "mac": "00:00:5e:00:53:01",
+              "application": [
+                {
+                  "id-num": 0,
+                  "short": "uncategorized",
+                  "long": "Uncategorized",
+                  "group-id": 0,
+                  "group-long": "Uncategorized",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 36743,
+                  "txbytes": 35788,
+                  "blocked": false
+                },
+                {
+                  "id-num": 438,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 28,
+                        "short": "control-flow"
+                      }
+                    ]
+                  },
+                  "short": "whatsapp",
+                  "long": "WhatsApp (application) (encrypted, control-flow)",
+                  "group-id": 2055,
+                  "group-long": "Messaging",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 15930,
+                  "txbytes": 11841,
+                  "blocked": false
+                },
+                {
+                  "id-num": 498,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 28,
+                        "short": "control-flow"
+                      }
+                    ]
+                  },
+                  "short": "telegram",
+                  "long": "Telegram (application) (encrypted, control-flow)",
+                  "group-id": 2055,
+                  "group-long": "Messaging",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 26057,
+                  "txbytes": 7822,
+                  "blocked": false
+                },
+                {
+                  "id-num": 590,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "yandex",
+                  "long": "Yandex (encrypted)",
+                  "group-id": 2095,
+                  "group-long": "Search Engine",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 1771315,
+                  "txbytes": 483326,
+                  "blocked": false
+                },
+                {
+                  "id-num": 632,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "google-services",
+                  "long": "Google Shared Services (encrypted, google)",
+                  "group-id": 2085,
+                  "group-long": "Enterprise Services",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 6971296,
+                  "txbytes": 383152,
+                  "blocked": false
+                },
+                {
+                  "id-num": 664,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "microsoft-services",
+                  "long": "Microsoft Services (application) (encrypted)",
+                  "group-id": 2085,
+                  "group-long": "Enterprise Services",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 24736,
+                  "txbytes": 17488,
+                  "blocked": false
+                },
+                {
+                  "id-num": 669,
+                  "short": "google-fcm",
+                  "long": "Google FCM",
+                  "group-id": 2055,
+                  "group-long": "Messaging",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 208,
+                  "txbytes": 164,
+                  "blocked": false
+                },
+                {
+                  "id-num": 722,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "google-analytics",
+                  "long": "Google Analytics (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 552373,
+                  "txbytes": 18766,
+                  "blocked": false
+                },
+                {
+                  "id-num": 726,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "google-ads",
+                  "long": "Google Ads (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 54960,
+                  "txbytes": 25077,
+                  "blocked": false
+                },
+                {
+                  "id-num": 798,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 5,
+                        "short": "file-transfer"
+                      },
+                      {
+                        "id-num": 28,
+                        "short": "control-flow"
+                      }
+                    ]
+                  },
+                  "short": "yandex-disk",
+                  "long": "Yandex Disk (encrypted, file-transfer, control-flow)",
+                  "group-id": 2062,
+                  "group-long": "Filetransfer",
+                  "groupset-id": 6,
+                  "groupset-short-id": "filetransfering",
+                  "groupset-long-id": "File transfering",
+                  "rxbytes": 1072852,
+                  "txbytes": 250923,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1490,
+                  "short": "sectigo",
+                  "long": "Sectigo",
+                  "group-id": 2052,
+                  "group-long": "Business",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 2576,
+                  "txbytes": 553,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1507,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "microsoft-azure",
+                  "long": "Microsoft Azure (encrypted)",
+                  "group-id": 2062,
+                  "group-long": "Filetransfer",
+                  "groupset-id": 6,
+                  "groupset-short-id": "filetransfering",
+                  "groupset-long-id": "File transfering",
+                  "rxbytes": 95977,
+                  "txbytes": 4023,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2014,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "gstatic",
+                  "long": "GStatic (encrypted, google)",
+                  "group-id": 2073,
+                  "group-long": "Cloud and CDN Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 657424,
+                  "txbytes": 44462,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2064,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "datadog",
+                  "long": "Datadog (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 13516,
+                  "txbytes": 162844,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2281,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "huawei-cloud",
+                  "long": "Huawei Cloud (encrypted)",
+                  "group-id": 2073,
+                  "group-long": "Cloud and CDN Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 6176,
+                  "txbytes": 1612,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2415,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "google-fonts",
+                  "long": "Google Fonts (encrypted, google)",
+                  "group-id": 2094,
+                  "group-long": "Development Tools and Services",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 178938,
+                  "txbytes": 11902,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2603,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 28,
+                        "short": "control-flow"
+                      }
+                    ]
+                  },
+                  "short": "anthropic",
+                  "long": "Anthropic (encrypted, control-flow)",
+                  "group-id": 2097,
+                  "group-long": "Artificial Intelligence",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 393889,
+                  "txbytes": 367416,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2605,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "claude",
+                  "long": "Claude (encrypted)",
+                  "group-id": 2097,
+                  "group-long": "Artificial Intelligence",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 91867,
+                  "txbytes": 104147,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2649,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "yandex-alice",
+                  "long": "Yandex Alice (encrypted)",
+                  "group-id": 2093,
+                  "group-long": "Smart Home",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 6918,
+                  "txbytes": 7321,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2689,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "vk-services",
+                  "long": "VK Services (encrypted)",
+                  "group-id": 2085,
+                  "group-long": "Enterprise Services",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 10191,
+                  "txbytes": 8130,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2721,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "yandex-static",
+                  "long": "Yandex Static (encrypted)",
+                  "group-id": 2073,
+                  "group-long": "Cloud and CDN Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 50201,
+                  "txbytes": 4128,
+                  "blocked": false
+                },
+                {
+                  "id-num": 3029,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "google-client-services",
+                  "long": "Google Client Services (encrypted, google)",
+                  "group-id": 2052,
+                  "group-long": "Business",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 6346,
+                  "txbytes": 8885,
+                  "blocked": false
+                },
+                {
+                  "id-num": 524788,
+                  "short": "MAX",
+                  "long": "MAX",
+                  "group-id": 2055,
+                  "group-long": "Messaging",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 3132,
+                  "txbytes": 1660,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048601,
+                  "short": "dns",
+                  "long": "DNS",
+                  "group-id": 2060,
+                  "group-long": "Network Management",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 2159,
+                  "txbytes": 992,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048606,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "ssl",
+                  "long": "SSL (encrypted)",
+                  "group-id": 2069,
+                  "group-long": "Encrypted",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 3307378,
+                  "txbytes": 93542,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048651,
+                  "short": "rtp",
+                  "long": "RTP",
+                  "group-id": 2054,
+                  "group-long": "Voice over IP",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 1388012,
+                  "txbytes": 68263,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048663,
+                  "short": "postgres",
+                  "long": "PostgreSQL",
+                  "group-id": 2061,
+                  "group-long": "Database",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 600,
+                  "txbytes": 600,
+                  "blocked": false
+                }
+              ],
+              "os-id": 3,
+              "os-long": "Windows",
+              "host": {
+                "mac": "00:00:5e:00:53:01",
+                "via": "00:00:5e:00:53:01",
+                "ip": "192.168.1.141",
+                "ip6": [],
+                "hostname": "PC-01",
+                "name": "home pc",
+                "mws-backhaul": false,
+                "interface": {
+                  "id": "Bridge0",
+                  "name": "Home",
+                  "description": "Home network"
+                },
+                "dhcp": {
+                  "expires": 19943
+                },
+                "registered": true,
+                "access": "permit",
+                "schedule": "",
+                "policy": "",
+                "priority": 6,
+                "active": true,
+                "rxbytes": 0,
+                "txbytes": 0,
+                "link": "up",
+                "ssid": "redacted",
+                "ap": "WifiMaster1/AccessPoint0",
+                "psm": false,
+                "mld": false,
+                "authenticated": true,
+                "txrate": 780,
+                "ht": 80,
+                "mode": "11ac",
+                "gi": 800,
+                "rssi": -60,
+                "mcs": 9,
+                "txss": 2,
+                "ebf": true,
+                "dl-mu": true,
+                "_11": [
+                  "k",
+                  "v"
+                ],
+                "security": "wpa2-psk",
+                "uptime": 5258,
+                "first-seen": 5258,
+                "last-seen": 4,
+                "traffic-shape": {
+                  "rx": 0,
+                  "tx": 0,
+                  "mode": "mac",
+                  "schedule": ""
+                }
+              }
+            },
+            {
+              "mac": "02:00:00:00:00:03",
+              "application": [
+                {
+                  "id-num": 461,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "google-cloud",
+                  "long": "Google Cloud (encrypted, google)",
+                  "group-id": 2073,
+                  "group-long": "Cloud and CDN Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 262728,
+                  "txbytes": 1074,
+                  "blocked": false
+                },
+                {
+                  "id-num": 719,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "google-apis",
+                  "long": "Google APIs (encrypted)",
+                  "group-id": 2052,
+                  "group-long": "Business",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 742,
+                  "txbytes": 1342,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2014,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "gstatic",
+                  "long": "GStatic (encrypted, google)",
+                  "group-id": 2073,
+                  "group-long": "Cloud and CDN Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 8552,
+                  "txbytes": 9947,
+                  "blocked": false
+                },
+                {
+                  "id-num": 3029,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "google-client-services",
+                  "long": "Google Client Services (encrypted, google)",
+                  "group-id": 2052,
+                  "group-long": "Business",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 52,
+                  "txbytes": 52,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048601,
+                  "short": "dns",
+                  "long": "DNS",
+                  "group-id": 2060,
+                  "group-long": "Network Management",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 281,
+                  "txbytes": 201,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048606,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "ssl",
+                  "long": "SSL (encrypted)",
+                  "group-id": 2069,
+                  "group-long": "Encrypted",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 14180,
+                  "txbytes": 6764,
+                  "blocked": false
+                }
+              ],
+              "host": {
+                "mac": "02:00:00:00:00:03",
+                "via": "02:00:00:00:00:03",
+                "ip": "192.168.1.57",
+                "ip6": [],
+                "hostname": "device-0003",
+                "name": "device-0003",
+                "mws-backhaul": false,
+                "interface": {
+                  "id": "Bridge0",
+                  "name": "Home",
+                  "description": "Home network"
+                },
+                "dhcp": {
+                  "expires": 20158
+                },
+                "registered": true,
+                "access": "permit",
+                "schedule": "",
+                "policy": "",
+                "priority": 6,
+                "active": true,
+                "rxbytes": 0,
+                "txbytes": 0,
+                "link": "up",
+                "ssid": "redacted",
+                "ap": "WifiMaster1/AccessPoint0",
+                "psm": false,
+                "mld": false,
+                "authenticated": true,
+                "txrate": 650,
+                "ht": 80,
+                "mode": "11ac",
+                "gi": 400,
+                "rssi": -65,
+                "mcs": 7,
+                "txss": 2,
+                "ebf": true,
+                "dl-mu": true,
+                "_11": [
+                  "k",
+                  "r",
+                  "v"
+                ],
+                "security": "wpa2-psk",
+                "uptime": 5042,
+                "first-seen": 5043,
+                "last-seen": 18,
+                "traffic-shape": {
+                  "rx": 0,
+                  "tx": 0,
+                  "mode": "mac",
+                  "schedule": ""
+                }
+              }
+            },
+            {
+              "mac": "02:00:00:00:00:06",
+              "application": [
+                {
+                  "id-num": 590,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "yandex",
+                  "long": "Yandex (encrypted)",
+                  "group-id": 2095,
+                  "group-long": "Search Engine",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 22984,
+                  "txbytes": 8979,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2649,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "yandex-alice",
+                  "long": "Yandex Alice (encrypted)",
+                  "group-id": 2093,
+                  "group-long": "Smart Home",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 9574,
+                  "txbytes": 7721,
+                  "blocked": false
+                }
+              ],
+              "host": {
+                "mac": "02:00:00:00:00:06",
+                "via": "02:00:00:00:00:06",
+                "ip": "192.168.1.89",
+                "ip6": [],
+                "hostname": "device-0006",
+                "name": "device-0006",
+                "mws-backhaul": false,
+                "interface": {
+                  "id": "Bridge0",
+                  "name": "Home",
+                  "description": "Home network"
+                },
+                "dhcp": {
+                  "expires": 23685
+                },
+                "registered": true,
+                "access": "permit",
+                "schedule": "",
+                "policy": "",
+                "priority": 6,
+                "active": true,
+                "rxbytes": 0,
+                "txbytes": 0,
+                "link": "up",
+                "ssid": "redacted",
+                "ap": "WifiMaster1/AccessPoint0",
+                "psm": false,
+                "mld": false,
+                "authenticated": true,
+                "txrate": 292,
+                "ht": 80,
+                "mode": "11ac",
+                "gi": 800,
+                "rssi": -45,
+                "mcs": 7,
+                "txss": 1,
+                "ebf": false,
+                "security": "wpa2-psk",
+                "uptime": 5282,
+                "first-seen": 5314,
+                "last-seen": 4,
+                "traffic-shape": {
+                  "rx": 0,
+                  "tx": 0,
+                  "mode": "mac",
+                  "schedule": ""
+                }
+              }
+            },
+            {
+              "mac": "02:00:00:00:00:02",
+              "application": [
+                {
+                  "id-num": 0,
+                  "short": "uncategorized",
+                  "long": "Uncategorized",
+                  "group-id": 0,
+                  "group-long": "Uncategorized",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 172,
+                  "txbytes": 2935,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "facebook",
+                  "long": "Facebook (application) (encrypted)",
+                  "group-id": 2065,
+                  "group-long": "Social",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 104352,
+                  "txbytes": 110087,
+                  "blocked": false
+                },
+                {
+                  "id-num": 3,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "itunes",
+                  "long": "iTunes (encrypted)",
+                  "group-id": 2056,
+                  "group-long": "Streaming",
+                  "groupset-id": 2,
+                  "groupset-short-id": "streaming",
+                  "groupset-long-id": "Video & Audio streaming",
+                  "rxbytes": 124210,
+                  "txbytes": 65695,
+                  "blocked": false
+                },
+                {
+                  "id-num": 12,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "icloud",
+                  "long": "iCloud (encrypted)",
+                  "group-id": 2062,
+                  "group-long": "Filetransfer",
+                  "groupset-id": 6,
+                  "groupset-short-id": "filetransfering",
+                  "groupset-long-id": "File transfering",
+                  "rxbytes": 9165,
+                  "txbytes": 9916,
+                  "blocked": false
+                },
+                {
+                  "id-num": 28,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 4,
+                        "short": "video"
+                      }
+                    ]
+                  },
+                  "short": "youtube",
+                  "long": "YouTube (encrypted, video)",
+                  "group-id": 2056,
+                  "group-long": "Streaming",
+                  "groupset-id": 2,
+                  "groupset-short-id": "streaming",
+                  "groupset-long-id": "Video & Audio streaming",
+                  "rxbytes": 8990277,
+                  "txbytes": 56489,
+                  "blocked": false
+                },
+                {
+                  "id-num": 43,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "instagram",
+                  "long": "Instagram (encrypted)",
+                  "group-id": 2065,
+                  "group-long": "Social",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 11410782,
+                  "txbytes": 551004,
+                  "blocked": false
+                },
+                {
+                  "id-num": 438,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "whatsapp",
+                  "long": "WhatsApp (application) (encrypted)",
+                  "group-id": 2055,
+                  "group-long": "Messaging",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 333357,
+                  "txbytes": 56641,
+                  "blocked": false
+                },
+                {
+                  "id-num": 461,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "google-cloud",
+                  "long": "Google Cloud (encrypted)",
+                  "group-id": 2073,
+                  "group-long": "Cloud and CDN Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 56376,
+                  "txbytes": 29231,
+                  "blocked": false
+                },
+                {
+                  "id-num": 632,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "google-services",
+                  "long": "Google Shared Services (encrypted)",
+                  "group-id": 2085,
+                  "group-long": "Enterprise Services",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 27663,
+                  "txbytes": 41638,
+                  "blocked": false
+                },
+                {
+                  "id-num": 663,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "apple-services",
+                  "long": "Apple Services (encrypted)",
+                  "group-id": 2085,
+                  "group-long": "Enterprise Services",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 228,
+                  "txbytes": 228,
+                  "blocked": false
+                },
+                {
+                  "id-num": 670,
+                  "short": "apns",
+                  "long": "APNS",
+                  "group-id": 2055,
+                  "group-long": "Messaging",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 374,
+                  "txbytes": 8580,
+                  "blocked": false
+                },
+                {
+                  "id-num": 726,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "google-ads",
+                  "long": "Google Ads (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 17325,
+                  "txbytes": 8354,
+                  "blocked": false
+                },
+                {
+                  "id-num": 731,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 5,
+                        "short": "file-transfer"
+                      }
+                    ]
+                  },
+                  "short": "facebook-cloud",
+                  "long": "Facebook Cloud (encrypted, file-transfer)",
+                  "group-id": 2073,
+                  "group-long": "Cloud and CDN Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 1738252,
+                  "txbytes": 19488,
+                  "blocked": false
+                },
+                {
+                  "id-num": 800,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "tiktok",
+                  "long": "TikTok (encrypted)",
+                  "group-id": 2065,
+                  "group-long": "Social",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 48214,
+                  "txbytes": 32160,
+                  "blocked": true
+                },
+                {
+                  "id-num": 1507,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "microsoft-azure",
+                  "long": "Microsoft Azure (encrypted)",
+                  "group-id": 2062,
+                  "group-long": "Filetransfer",
+                  "groupset-id": 6,
+                  "groupset-short-id": "filetransfering",
+                  "groupset-long-id": "File transfering",
+                  "rxbytes": 13607,
+                  "txbytes": 3743,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1692,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "google-photos",
+                  "long": "Google Photos (encrypted, google)",
+                  "group-id": 2062,
+                  "group-long": "Filetransfer",
+                  "groupset-id": 6,
+                  "groupset-short-id": "filetransfering",
+                  "groupset-long-id": "File transfering",
+                  "rxbytes": 17246,
+                  "txbytes": 12326,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2203,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "singular-services",
+                  "long": "Singular Services (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 14683,
+                  "txbytes": 15642,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2313,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "revenuecat",
+                  "long": "RevenueCat (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 8411,
+                  "txbytes": 3924,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2493,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 16,
+                        "short": "google"
+                      }
+                    ]
+                  },
+                  "short": "google-firebase",
+                  "long": "Google Firebase (encrypted, google)",
+                  "group-id": 2094,
+                  "group-long": "Development Tools and Services",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 19918,
+                  "txbytes": 13170,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048601,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 28,
+                        "short": "control-flow"
+                      }
+                    ]
+                  },
+                  "short": "dns",
+                  "long": "DNS (control-flow)",
+                  "group-id": 2060,
+                  "group-long": "Network Management",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 11284,
+                  "txbytes": 5593,
+                  "blocked": false
+                }
+              ],
+              "host": {
+                "mac": "02:00:00:00:00:02",
+                "via": "02:00:00:00:00:02",
+                "ip": "192.168.1.50",
+                "ip6": [],
+                "hostname": "device-0002",
+                "name": "",
+                "mws-backhaul": false,
+                "interface": {
+                  "id": "Bridge0",
+                  "name": "Home",
+                  "description": "Home network"
+                },
+                "dhcp": {
+                  "expires": 19894
+                },
+                "registered": false,
+                "access": "permit",
+                "schedule": "",
+                "policy": "",
+                "priority": 6,
+                "active": true,
+                "rxbytes": 0,
+                "txbytes": 0,
+                "link": "up",
+                "ssid": "redacted",
+                "ap": "WifiMaster1/AccessPoint0",
+                "psm": false,
+                "mld": false,
+                "authenticated": true,
+                "txrate": 433,
+                "ht": 80,
+                "mode": "11ac",
+                "gi": 400,
+                "rssi": -65,
+                "mcs": 9,
+                "txss": 1,
+                "ebf": true,
+                "_11": [
+                  "k",
+                  "r",
+                  "v"
+                ],
+                "roam": "ft",
+                "security": "wpa2-psk",
+                "uptime": 5051,
+                "first-seen": 5312,
+                "last-seen": 4,
+                "traffic-shape": {
+                  "rx": 0,
+                  "tx": 0,
+                  "mode": "mac",
+                  "schedule": ""
+                }
+              }
+            },
+            {
+              "mac": "02:00:00:00:0a:01",
+              "application": [
+                {
+                  "id-num": 0,
+                  "short": "uncategorized",
+                  "long": "Uncategorized",
+                  "group-id": 0,
+                  "group-long": "Uncategorized",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 111423,
+                  "txbytes": 214253,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 28,
+                        "short": "control-flow"
+                      }
+                    ]
+                  },
+                  "short": "facebook",
+                  "long": "Facebook (application) (encrypted, control-flow)",
+                  "group-id": 2065,
+                  "group-long": "Social",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 180,
+                  "txbytes": 248,
+                  "blocked": false
+                },
+                {
+                  "id-num": 28,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "youtube",
+                  "long": "YouTube (encrypted)",
+                  "group-id": 2056,
+                  "group-long": "Streaming",
+                  "groupset-id": 2,
+                  "groupset-short-id": "streaming",
+                  "groupset-long-id": "Video & Audio streaming",
+                  "rxbytes": 11048217,
+                  "txbytes": 83303,
+                  "blocked": false
+                },
+                {
+                  "id-num": 438,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      },
+                      {
+                        "id-num": 28,
+                        "short": "control-flow"
+                      }
+                    ]
+                  },
+                  "short": "whatsapp",
+                  "long": "WhatsApp (application) (encrypted, control-flow)",
+                  "group-id": 2055,
+                  "group-long": "Messaging",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 4383,
+                  "txbytes": 6993,
+                  "blocked": false
+                },
+                {
+                  "id-num": 590,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "yandex",
+                  "long": "Yandex (encrypted)",
+                  "group-id": 2095,
+                  "group-long": "Search Engine",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 95046,
+                  "txbytes": 10566,
+                  "blocked": false
+                },
+                {
+                  "id-num": 669,
+                  "short": "google-fcm",
+                  "long": "Google FCM",
+                  "group-id": 2055,
+                  "group-long": "Messaging",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 5811,
+                  "txbytes": 580,
+                  "blocked": false
+                },
+                {
+                  "id-num": 719,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "google-apis",
+                  "long": "Google APIs (encrypted)",
+                  "group-id": 2052,
+                  "group-long": "Business",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 52,
+                  "txbytes": 104,
+                  "blocked": false
+                },
+                {
+                  "id-num": 737,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "unity",
+                  "long": "Unity (encrypted)",
+                  "group-id": 2050,
+                  "group-long": "Gaming",
+                  "groupset-id": 1,
+                  "groupset-short-id": "gaming",
+                  "groupset-long-id": "Gaming",
+                  "rxbytes": 1766,
+                  "txbytes": 2450,
+                  "blocked": false
+                },
+                {
+                  "id-num": 800,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "tiktok",
+                  "long": "TikTok (encrypted)",
+                  "group-id": 2065,
+                  "group-long": "Social",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 21032,
+                  "txbytes": 13175,
+                  "blocked": true
+                },
+                {
+                  "id-num": 820,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "vungle",
+                  "long": "Vungle (encrypted)",
+                  "group-id": 2083,
+                  "group-long": "Multimedia Service Providers",
+                  "groupset-id": 2,
+                  "groupset-short-id": "streaming",
+                  "groupset-long-id": "Video & Audio streaming",
+                  "rxbytes": 48966,
+                  "txbytes": 42647,
+                  "blocked": false
+                },
+                {
+                  "id-num": 860,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "appsflyer",
+                  "long": "AppsFlyer (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 156,
+                  "txbytes": 180,
+                  "blocked": false
+                },
+                {
+                  "id-num": 924,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "applovin",
+                  "long": "AppLovin (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 312,
+                  "txbytes": 360,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1002,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "fyber",
+                  "long": "Fyber (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 22585,
+                  "txbytes": 72158,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1008,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "bigo-services",
+                  "long": "BIGO Services (application) (encrypted)",
+                  "group-id": 2085,
+                  "group-long": "Enterprise Services",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 17068,
+                  "txbytes": 11481,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1172,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "bugsnag",
+                  "long": "Bugsnag (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 0,
+                  "txbytes": 1138,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1311,
+                  "short": "mobvista",
+                  "long": "Mobvista",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 0,
+                  "txbytes": 420,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1336,
+                  "short": "huawei-services",
+                  "long": "Huawei Services",
+                  "group-id": 2085,
+                  "group-long": "Enterprise Services",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 5574,
+                  "txbytes": 1827,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1598,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "moloco",
+                  "long": "MOLOCO (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 2140667,
+                  "txbytes": 13332,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1806,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "pangle",
+                  "long": "Pangle (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 28972,
+                  "txbytes": 43939,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2223,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "amazon-web-services",
+                  "long": "Amazon Web Services (encrypted)",
+                  "group-id": 2073,
+                  "group-long": "Cloud and CDN Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 105674,
+                  "txbytes": 64200,
+                  "blocked": false
+                },
+                {
+                  "id-num": 2778,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "unity-ads",
+                  "long": "Unity Ads (encrypted)",
+                  "group-id": 2070,
+                  "group-long": "Advertisement and Analytic Services",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 13219,
+                  "txbytes": 10152,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048601,
+                  "short": "dns",
+                  "long": "DNS",
+                  "group-id": 2060,
+                  "group-long": "Network Management",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 5847,
+                  "txbytes": 2881,
+                  "blocked": false
+                },
+                {
+                  "id-num": 1048606,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "ssl",
+                  "long": "SSL (encrypted)",
+                  "group-id": 2069,
+                  "group-long": "Encrypted",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 10590243,
+                  "txbytes": 92362,
+                  "blocked": false
+                }
+              ],
+              "host": {
+                "mac": "02:00:00:00:0a:01",
+                "via": "02:00:00:00:0a:01",
+                "ip": "192.168.1.114",
+                "ip6": [],
+                "hostname": "TAB-01",
+                "name": "TAB-01",
+                "mws-backhaul": false,
+                "interface": {
+                  "id": "Bridge0",
+                  "name": "Home",
+                  "description": "Home network"
+                },
+                "dhcp": {
+                  "expires": 19899
+                },
+                "registered": true,
+                "access": "permit",
+                "schedule": "",
+                "policy": "",
+                "priority": 6,
+                "active": true,
+                "rxbytes": 0,
+                "txbytes": 0,
+                "link": "up",
+                "ssid": "redacted",
+                "ap": "WifiMaster1/AccessPoint0",
+                "psm": false,
+                "mld": false,
+                "authenticated": true,
+                "txrate": 702,
+                "ht": 80,
+                "mode": "11ac",
+                "gi": 800,
+                "rssi": -63,
+                "mcs": 8,
+                "txss": 2,
+                "ebf": true,
+                "dl-mu": true,
+                "_11": [
+                  "k",
+                  "r",
+                  "v"
+                ],
+                "security": "wpa2-psk",
+                "uptime": 5048,
+                "first-seen": 5302,
+                "last-seen": 1,
+                "traffic-shape": {
+                  "rx": 0,
+                  "tx": 0,
+                  "mode": "mac",
+                  "schedule": ""
+                }
+              }
+            },
+            {
+              "mac": "02:00:00:00:00:01",
+              "application": [
+                {
+                  "id-num": 558,
+                  "short": "playstation",
+                  "long": "PlayStation Network (application)",
+                  "group-id": 2050,
+                  "group-long": "Gaming",
+                  "groupset-id": 1,
+                  "groupset-short-id": "gaming",
+                  "groupset-long-id": "Gaming",
+                  "rxbytes": 0,
+                  "txbytes": 1120,
+                  "blocked": false
+                }
+              ],
+              "host": {
+                "mac": "02:00:00:00:00:01",
+                "via": "02:00:00:00:00:01",
+                "ip": "192.168.1.71",
+                "ip6": [],
+                "hostname": "",
+                "name": "device-0001",
+                "mws-backhaul": false,
+                "interface": {
+                  "id": "Bridge0",
+                  "name": "Home",
+                  "description": "Home network"
+                },
+                "dhcp": {
+                  "expires": 19890
+                },
+                "registered": true,
+                "access": "permit",
+                "schedule": "",
+                "policy": "",
+                "priority": 6,
+                "active": true,
+                "rxbytes": 0,
+                "txbytes": 0,
+                "link": "up",
+                "ssid": "redacted",
+                "ap": "WifiMaster1/AccessPoint0",
+                "psm": false,
+                "mld": false,
+                "authenticated": true,
+                "txrate": 585,
+                "ht": 80,
+                "mode": "11ac",
+                "gi": 800,
+                "rssi": -68,
+                "mcs": 7,
+                "txss": 2,
+                "ebf": true,
+                "dl-mu": true,
+                "_11": [
+                  "k"
+                ],
+                "security": "wpa2-psk",
+                "uptime": 5311,
+                "first-seen": 5312,
+                "last-seen": 12,
+                "traffic-shape": {
+                  "rx": 0,
+                  "tx": 0,
+                  "mode": "mac",
+                  "schedule": ""
+                }
+              }
+            },
+            {
+              "mac": "02:00:00:00:00:04",
+              "application": [
+                {
+                  "id-num": 0,
+                  "short": "uncategorized",
+                  "long": "Uncategorized",
+                  "group-id": 0,
+                  "group-long": "Uncategorized",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 40,
+                  "txbytes": 1240,
+                  "blocked": false
+                },
+                {
+                  "id-num": 12,
+                  "short": "icloud",
+                  "long": "iCloud",
+                  "group-id": 2062,
+                  "group-long": "Filetransfer",
+                  "groupset-id": 6,
+                  "groupset-short-id": "filetransfering",
+                  "groupset-long-id": "File transfering",
+                  "rxbytes": 13864,
+                  "txbytes": 9118,
+                  "blocked": false
+                },
+                {
+                  "id-num": 663,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "apple-services",
+                  "long": "Apple Services (encrypted)",
+                  "group-id": 2085,
+                  "group-long": "Enterprise Services",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 6882,
+                  "txbytes": 4266,
+                  "blocked": false
+                },
+                {
+                  "id-num": 670,
+                  "short": "apns",
+                  "long": "APNS",
+                  "group-id": 2055,
+                  "group-long": "Messaging",
+                  "groupset-id": 0,
+                  "groupset-short-id": "calling",
+                  "groupset-long-id": "Calling and conferencing",
+                  "rxbytes": 1158,
+                  "txbytes": 916,
+                  "blocked": false
+                },
+                {
+                  "id-num": 708,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "apple-geolocation",
+                  "long": "Apple Geolocation (encrypted)",
+                  "group-id": 2094,
+                  "group-long": "Development Tools and Services",
+                  "groupset-id": 3,
+                  "groupset-short-id": "work",
+                  "groupset-long-id": "Work & Learn from home",
+                  "rxbytes": 6630,
+                  "txbytes": 4154,
+                  "blocked": false
+                },
+                {
+                  "id-num": 800,
+                  "attributes": {
+                    "attribute": [
+                      {
+                        "id-num": 1,
+                        "short": "encrypted"
+                      }
+                    ]
+                  },
+                  "short": "tiktok",
+                  "long": "TikTok (encrypted)",
+                  "group-id": 2065,
+                  "group-long": "Social",
+                  "groupset-id": 4,
+                  "groupset-short-id": "surfing",
+                  "groupset-long-id": "Web surfing",
+                  "rxbytes": 19064,
+                  "txbytes": 22404,
+                  "blocked": true
+                },
+                {
+                  "id-num": 1048601,
+                  "short": "dns",
+                  "long": "DNS",
+                  "group-id": 2060,
+                  "group-long": "Network Management",
+                  "groupset-id": 5,
+                  "groupset-short-id": "other",
+                  "groupset-long-id": "Other",
+                  "rxbytes": 2175,
+                  "txbytes": 742,
+                  "blocked": false
+                }
+              ],
+              "host": {
+                "mac": "02:00:00:00:00:04",
+                "via": "02:00:00:00:00:04",
+                "ip": "192.168.1.136",
+                "ip6": [],
+                "hostname": "device-0004",
+                "name": "device-0004",
+                "mws-backhaul": false,
+                "interface": {
+                  "id": "Bridge0",
+                  "name": "Home",
+                  "description": "Home network"
+                },
+                "dhcp": {
+                  "expires": 20692
+                },
+                "registered": true,
+                "access": "permit",
+                "schedule": "",
+                "policy": "",
+                "priority": 6,
+                "active": true,
+                "rxbytes": 0,
+                "txbytes": 0,
+                "link": "up",
+                "ssid": "redacted",
+                "ap": "WifiMaster1/AccessPoint0",
+                "psm": false,
+                "mld": false,
+                "authenticated": true,
+                "txrate": 650,
+                "ht": 80,
+                "mode": "11ac",
+                "gi": 400,
+                "rssi": -49,
+                "mcs": 7,
+                "txss": 2,
+                "ebf": true,
+                "_11": [
+                  "k",
+                  "r",
+                  "v"
+                ],
+                "security": "wpa2-psk",
+                "uptime": 4294,
+                "first-seen": 4510,
+                "last-seen": 0,
+                "traffic-shape": {
+                  "rx": 0,
+                  "tx": 0,
+                  "mode": "mac",
+                  "schedule": ""
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+]

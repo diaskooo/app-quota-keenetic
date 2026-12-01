@@ -1,0 +1,838 @@
+'use strict';
+// appquota UI: vanilla JS, no build step. Every text from the router (device names) goes through text nodes.
+
+const S = {
+  tab: 'today', status: null, cfg: null, rev: '', hosts: null, hostByMac: {},
+  draft: null, draftErr: '', history: null, histRule: '', histDays: 30, diag: null, busy: false,
+};
+const DAYS = [['mon', 'Пн'], ['tue', 'Вт'], ['wed', 'Ср'], ['thu', 'Чт'], ['fri', 'Пт'], ['sat', 'Сб'], ['sun', 'Вс']];
+const REASON = { limit: 'Лимит исчерпан', window: 'Вне разрешённого времени', manual: 'Заблокировано вручную' };
+
+// ---------- helpers ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const svgNS = 'http://www.w3.org/2000/svg';
+function s(tag, attrs, ...kids) {
+  const el = document.createElementNS(svgNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+
+class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+
+async function api(method, path, body) {
+  const opt = { method, headers: { 'X-AQ-Request': '1' }, cache: 'no-store' };
+  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  let res;
+  try { res = await fetch(path, opt); } catch (e) { throw new ApiError('Нет связи с роутером', 0); }
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
+  if (!res.ok) throw new ApiError((data && data.error) || `Ошибка ${res.status}`, res.status);
+  return data;
+}
+
+let toastTimer;
+function toast(msg, bad) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'show' + (bad ? ' bad' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = ''; }, bad ? 6000 : 2500);
+}
+
+function fmtMin(m) {
+  m = Math.max(0, Math.round(m));
+  if (m < 60) return `${m} мин`;
+  const hh = Math.floor(m / 60), mm = m % 60;
+  return mm ? `${hh} ч ${mm} мин` : `${hh} ч`;
+}
+function fmtTime(iso) {
+  const d = new Date(iso);
+  if (!iso || d.getFullYear() < 2000) return '—';
+  return d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+function fmtDate(date) {
+  const d = new Date(date + 'T12:00:00');
+  return d.toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+function fmtUptime(sec) {
+  const d = Math.floor(sec / 86400), hh = Math.floor(sec % 86400 / 3600), mm = Math.floor(sec % 3600 / 60);
+  return (d ? `${d} д ` : '') + `${hh} ч ${mm} мин`;
+}
+function hostName(mac) { const x = S.hostByMac[mac]; return (x && x.name) || mac; }
+function groupName(id) { const g = S.cfg && S.cfg.groups.find(x => x.id === id); return g ? g.name : id; }
+function newId(prefix) { return prefix + Date.now().toString(36); }
+function clone(x) { return JSON.parse(JSON.stringify(x)); }
+function isWeekend(date) { const d = new Date(date + 'T12:00:00').getDay(); return d === 0 || d === 6; }
+
+// ---------- data ----------
+async function loadStatus() { S.status = await api('GET', '/api/status'); renderHealth(); }
+async function loadConfig() { const r = await api('GET', '/api/config'); S.cfg = r.config; S.rev = r.revision; }
+async function loadHosts() {
+  try {
+    S.hosts = await api('GET', '/api/hosts');
+    S.hostByMac = Object.fromEntries(S.hosts.map(x => [x.mac, x]));
+  } catch (e) { S.hosts = S.hosts || []; toast('Список устройств: ' + e.message, true); }
+}
+
+// saveConfig applies a change to a copy of the config and sends it; on success the server's copy wins.
+async function saveConfig(mutate, okMsg) {
+  const cfg = clone(S.cfg);
+  mutate(cfg);
+  try {
+    const r = await api('PUT', '/api/config', { revision: S.rev, config: cfg });
+    S.cfg = r.config; S.rev = r.revision;
+    toast(r.warning || okMsg, !!r.warning);
+    loadStatus().then(render).catch(() => {});
+    return '';
+  } catch (e) {
+    if (e.status === 409) { await loadConfig(); render(); }
+    return e.message;
+  }
+}
+
+async function action(path, body, okMsg) {
+  if (S.busy) return;
+  S.busy = true;
+  try {
+    const r = await api('POST', path, body);
+    if (r && r.warning) { S.status = r.status; toast(r.warning, true); } else { S.status = r; toast(okMsg); }
+    renderHealth(); render();
+  } catch (e) { toast(e.message, true); } finally { S.busy = false; }
+}
+
+// ---------- layout ----------
+function renderHealth() {
+  const el = document.getElementById('health');
+  const st = S.status;
+  if (!st) { el.textContent = ''; return; }
+  const problems = (st.warnings || []).length + (st.last_error ? 1 : 0) + (st.enforce_error ? 1 : 0);
+  el.className = 'health chip status ' + (problems ? 'bad' : 'good');
+  const t = new Date(st.last_poll);
+  el.textContent = problems ? 'есть проблемы' : (t.getFullYear() > 2000 ? 'обновлено ' + t.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '');
+}
+
+function setTab(tab) {
+  S.tab = tab;
+  S.draft = null;
+  if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
+  for (const b of document.querySelectorAll('#tabs button')) b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false');
+  render();
+  if (tab === 'history') loadHistory();
+  if (tab === 'traffic') loadTraffic();
+  if (tab === 'settings') api('GET', '/api/diag').then(d => { S.diag = d; if (S.tab === 'settings') render(); }).catch(() => {});
+  if (tab === 'groups' || tab === 'today' || tab === 'history') loadHosts().then(render);
+}
+
+function render() {
+  const view = document.getElementById('view');
+  if (!S.status || !S.cfg) return;
+  const y = window.scrollY;
+  const fn = { today: viewToday, rules: S.draft ? viewRuleEditor : viewRules, groups: viewGroups, history: viewHistory, traffic: viewTraffic, settings: viewSettings }[S.tab];
+  // card lists flow into two columns on wide screens (style.css); editors, charts and tables stay full width
+  view.dataset.layout = ['today', 'groups', 'settings'].includes(S.tab) || (S.tab === 'rules' && !S.draft) ? 'cards' : 'wide';
+  view.replaceChildren(...[fn()].flat());
+  window.scrollTo(0, y);
+}
+
+function banners() {
+  const st = S.status, out = [];
+  if (st.uninstalled) out.push(h('div', { class: 'banner bad' }, 'Сервис отключён командой «удалить»: блокировок нет. Чтобы удалить его полностью, выполните на роутере /opt/etc/appquota/uninstall.sh.'));
+  if (st.paused) out.push(h('div', { class: 'banner' }, 'Пауза: все блокировки сняты, учёт времени продолжается.',
+    h('div', {}, h('button', { class: 'btn primary', onclick: () => action('/api/pause', { paused: false }, 'Блокировки снова действуют') }, 'Возобновить'))));
+  if (st.mode === 'dry-run') out.push(h('div', { class: 'banner' }, 'Режим наблюдения (dry-run): время считается, но роутер не блокирует.'));
+  for (const w of st.warnings || []) out.push(h('div', { class: 'banner bad' }, w));
+  if (st.last_error) out.push(h('div', { class: 'banner bad' }, 'Ошибка опроса: ' + st.last_error));
+  if (st.enforce_error) out.push(h('div', { class: 'banner bad' }, 'Ошибка блокировки: ' + st.enforce_error));
+  return out;
+}
+
+// ---------- Today ----------
+function viewToday() {
+  const st = S.status, out = banners();
+  if (!st.rules.length) {
+    out.push(h('div', { class: 'card' }, 'Правил пока нет. ', h('button', { class: 'btn primary', onclick: () => { setTab('rules'); startRule(); } }, 'Создать правило')));
+  }
+  for (const r of st.rules) out.push(ruleCard(r));
+  out.push(...strangers());
+  if ((st.events || []).length) {
+    out.push(h('h2', {}, 'События'), h('div', { class: 'card' }, h('ul', { class: 'hosts' },
+      st.events.slice().reverse().map(e => h('li', {}, h('span', {}, e.text), h('span', { class: 'muted' }, fmtTime(e.at)))))));
+  }
+  out.push(h('p', { class: 'muted' }, `Данные обновляются раз в ${Math.round(S.cfg.poll_interval_sec / 60)} мин; ручные действия применяются сразу.`));
+  return out;
+}
+
+function ruleCard(r) {
+  const ov = r.overrides || {};
+  const pct = r.limit_min > 0 ? Math.min(100, r.used_min / r.limit_min * 100) : 100;
+  let chip;
+  if (!r.enabled) chip = h('span', { class: 'chip status off' }, 'Выключено');
+  else if (r.blocked) chip = h('span', { class: 'chip status bad' }, REASON[r.reason] || 'Заблокировано');
+  else if (ov.unblock_today) chip = h('span', { class: 'chip status warn' }, 'Без ограничений до конца дня');
+  else if (S.status.paused) chip = h('span', { class: 'chip status warn' }, 'Пауза');
+  else chip = h('span', { class: 'chip status good' }, 'Доступно');
+
+  const bar = h('div', { class: 'bar' + (r.blocked ? ' over' : '') }, h('div'));
+  bar.firstChild.style.width = pct + '%';
+
+  const extras = [];
+  if (ov.bonus_min) extras.push(h('span', { class: 'chip' }, `+${fmtMin(ov.bonus_min)} добавлено сегодня`));
+  if (!r.in_window && r.enabled) extras.push(h('span', { class: 'chip' }, 'сейчас вне разрешённого времени'));
+
+  const rule = r.id, base = `/api/rules/${encodeURIComponent(rule)}`;
+  const bonus = m => action(base + '/bonus', { minutes: m }, `Добавлено ${fmtMin(m)}`);
+  const acts = [
+    h('button', { class: 'btn', onclick: () => bonus(15) }, '+15 мин'),
+    h('button', { class: 'btn', onclick: () => bonus(30) }, '+30 мин'),
+    h('button', { class: 'btn', onclick: () => bonus(60) }, '+1 ч'),
+    r.blocked
+      ? h('button', { class: 'btn primary', onclick: () => action(base + '/unblock', {}, 'Ограничение снято до конца дня') }, 'Разрешить до конца дня')
+      : h('button', { class: 'btn danger', onclick: () => action(base + '/block', {}, 'Заблокировано до конца дня') }, 'Заблокировать сейчас'),
+  ];
+  if (ov.bonus_min || ov.block_now || ov.unblock_today) {
+    acts.push(h('button', { class: 'btn', onclick: () => action(base + '/reset', {}, 'Ручные действия отменены') }, 'Отменить ручные действия'));
+  }
+
+  return h('div', { class: 'card' + (r.enabled ? '' : ' dim') },
+    h('div', { class: 'row between' }, h('div', { class: 'grow' }, h('div', { class: 'title' }, r.name), h('div', { class: 'muted' }, groupName(r.group))), chip),
+    h('div', { class: 'row between', style: null },
+      h('div', {}, h('span', { class: 'big' }, fmtMin(r.used_min)), h('span', { class: 'muted' }, ` из ${fmtMin(r.limit_min)}`)),
+      h('div', { class: 'muted' }, r.remaining_min > 0 ? `осталось ${fmtMin(r.remaining_min)}` : 'лимит исчерпан')),
+    bar,
+    extras.length ? h('div', { class: 'row' }, extras) : null,
+    (r.hosts || []).length ? h('ul', { class: 'hosts' },
+      r.hosts.map(x => h('li', {}, h('span', { class: 'row' }, h('span', { class: 'dot' + ((S.hostByMac[x.mac] || {}).active ? ' on' : '') }), hostName(x.mac)), h('span', {}, fmtMin(x.minutes))))) : null,
+    r.enabled ? h('div', { class: 'actions' }, acts) : null);
+}
+
+// strangers: devices in no group at all where a rule's apps were seen today — a new device or a device that
+// changed its random MAC. The parent can add it to a group or hide it (kept in this browser).
+const IGNORED_KEY = 'appquota.ignored';
+function ignored() { try { return JSON.parse(localStorage.getItem(IGNORED_KEY)) || []; } catch (e) { return []; } }
+function strangers() {
+  if (!S.hosts) return [];
+  const skip = ignored(), out = [];
+  for (const x of S.hosts) {
+    if ((x.groups || []).length || !(x.seen_rules || []).length || skip.includes(x.mac)) continue;
+    const rules = x.seen_rules.map(id => S.cfg.rules.find(r => r.id === id)).filter(Boolean);
+    const groups = [...new Set(rules.map(r => r.group))];
+    out.push(h('div', { class: 'card' },
+      h('div', {}, h('b', {}, x.name || x.mac), x.name ? h('span', { class: 'muted' }, ' ' + x.mac) : null),
+      h('div', { class: 'muted' }, `За сутки замечено: ${rules.map(r => r.name).join(', ')}. Устройство не входит ни в одну группу — лимиты на него не действуют.`),
+      x.random_mac ? h('div', { class: 'warnline' }, '⚠ Случайный MAC — возможно, это знакомое устройство с новым адресом.') : null,
+      h('div', { class: 'actions' },
+        groups.map(gid => h('button', {
+          class: 'btn', onclick: async () => {
+            const err = await saveConfig(c => { const g = c.groups.find(g => g.id === gid); if (g && !g.hosts.includes(x.mac)) g.hosts.push(x.mac); }, 'Устройство добавлено в группу');
+            if (err) toast(err, true); else loadHosts().then(render);
+          },
+        }, `Добавить в «${groupName(gid)}»`)),
+        h('button', { class: 'btn', onclick: () => { localStorage.setItem(IGNORED_KEY, JSON.stringify([...skip, x.mac])); render(); } }, 'Скрыть'))));
+  }
+  return out.length ? [h('h2', {}, 'Устройства без ограничений'), ...out] : [];
+}
+
+// ---------- Rules ----------
+function windowsText(ws) {
+  if (!ws || !ws.length) return 'весь день';
+  return ws.map(w => {
+    const days = w.days.length === 7 ? 'ежедневно' : DAYS.filter(d => w.days.includes(d[0])).map(d => d[1]).join(', ');
+    return `${days} ${w.from}\u2060–\u2060${w.to}`; // word joiners: the range never wraps at the dash
+  }).join('; ');
+}
+
+function viewRules() {
+  const out = [];
+  for (const r of S.cfg.rules) {
+    out.push(h('div', { class: 'card' + (r.enabled ? '' : ' dim') },
+      h('div', { class: 'row between' },
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, r.name), h('div', { class: 'muted' }, `Группа: ${groupName(r.group)}`)),
+        h('label', { class: 'switch' }, h('input', {
+          type: 'checkbox', checked: r.enabled, onchange: async e => {
+            const on = e.target.checked;
+            const err = await saveConfig(c => { c.rules.find(x => x.id === r.id).enabled = on; }, on ? 'Правило включено' : 'Правило выключено');
+            if (err) { toast(err, true); e.target.checked = !on; }
+          },
+        }), 'вкл')),
+      h('div', { class: 'row', style: null }, r.targets.map(t => h('span', { class: 'chip' }, (t.kind === 'group' ? 'категория: ' : '') + t.short))),
+      h('div', { class: 'muted' }, `Лимит: будни ${fmtMin(r.limit_min.weekday)}, выходные ${fmtMin(r.limit_min.weekend)} · Время: ${windowsText(r.windows)}`),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn', onclick: () => { S.draft = Object.assign({ windows: [], targets: [] }, clone(r), { _new: false }); S.draftErr = ''; render(); } }, 'Изменить'),
+        h('button', {
+          class: 'btn danger', onclick: async () => {
+            if (!confirm(`Удалить правило «${r.name}»? Блокировки по нему будут сняты.`)) return;
+            const err = await saveConfig(c => { c.rules = c.rules.filter(x => x.id !== r.id); }, 'Правило удалено');
+            if (err) toast(err, true);
+          },
+        }, 'Удалить'))));
+  }
+  out.push(h('button', { class: 'btn primary', onclick: startRule }, '+ Новое правило'));
+  return out;
+}
+
+function startRule() {
+  if (!S.cfg.groups.length) { toast('Сначала создайте группу устройств', true); setTab('groups'); return; }
+  S.draft = { id: newId('r'), name: '', enabled: true, group: S.cfg.groups[0].id, targets: [], limit_min: { weekday: 120, weekend: 120 }, windows: [], _new: true };
+  S.draftErr = '';
+  render();
+}
+
+let searchTimer, searchSeq = 0;
+function viewRuleEditor() {
+  const d = S.draft;
+  const results = h('div', { class: 'results', hidden: true });
+  const search = h('input', {
+    type: 'search', placeholder: 'Найти приложение или категорию: youtube, tiktok, games…', autocomplete: 'off',
+    oninput: e => {
+      clearTimeout(searchTimer);
+      const q = e.target.value.trim();
+      searchTimer = setTimeout(() => runSearch(q, results), 250);
+    },
+    onfocus: e => { if (!e.target.value) runSearch('', results); },
+  });
+
+  const targets = h('div', { class: 'row' }, d.targets.length ? d.targets.map((t, i) => h('span', { class: 'chip' },
+    (t.kind === 'group' ? 'категория: ' : '') + t.short,
+    h('button', { 'aria-label': 'Убрать ' + t.short, onclick: () => { d.targets.splice(i, 1); render(); } }, '×'))) : h('span', { class: 'muted' }, 'не выбрано'));
+
+  const num = (obj, key) => h('input', { type: 'number', min: 0, max: 1440, step: 5, value: obj[key], oninput: e => { obj[key] = parseInt(e.target.value, 10) || 0; } });
+
+  const windows = d.windows.map((w, i) => h('div', { class: 'window' },
+    h('div', { class: 'days' }, DAYS.map(([id, label]) => h('button', {
+      type: 'button', 'aria-pressed': String(w.days.includes(id)),
+      onclick: () => { w.days = w.days.includes(id) ? w.days.filter(x => x !== id) : DAYS.map(x => x[0]).filter(x => x === id || w.days.includes(x)); render(); },
+    }, label))),
+    h('div', { class: 'row' }, 'с', h('input', { type: 'time', value: w.from, onchange: e => { w.from = e.target.value; } }),
+      'до', h('input', { type: 'time', value: w.to === '24:00' ? '00:00' : w.to, onchange: e => { w.to = e.target.value === '00:00' ? '24:00' : e.target.value; } }),
+      h('button', { class: 'btn danger', onclick: () => { d.windows.splice(i, 1); render(); } }, 'Убрать'))));
+
+  return [
+    h('h2', {}, d._new ? 'Новое правило' : 'Правило: ' + d.name),
+    h('div', { class: 'card' },
+      h('label', { class: 'field', for: 'rname' }, 'Название'),
+      h('input', { id: 'rname', type: 'text', value: d.name, maxlength: 60, placeholder: 'Например: YouTube детям', oninput: e => { d.name = e.target.value; } }),
+      h('div', { class: 'row', style: null }, h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: d.enabled, onchange: e => { d.enabled = e.target.checked; } }), 'Правило включено')),
+      h('label', { class: 'field', for: 'rgroup' }, 'Для каких устройств'),
+      h('select', { id: 'rgroup', onchange: e => { d.group = e.target.value; } }, S.cfg.groups.map(g => h('option', { value: g.id, selected: g.id === d.group ? 'selected' : null }, `${g.name} (${g.hosts.length} устр.)`))),
+      h('label', { class: 'field' }, 'Приложения и категории (время считается общим)'),
+      targets, search, results,
+      h('label', { class: 'field' }, 'Лимит в день, минут'),
+      h('div', { class: 'row' }, h('span', { class: 'inline' }, 'будни', num(d.limit_min, 'weekday')), h('span', { class: 'inline' }, 'выходные', num(d.limit_min, 'weekend'))),
+      h('label', { class: 'field' }, 'Когда разрешено пользоваться'),
+      d.windows.length ? null : h('div', { class: 'muted' }, 'Весь день (в пределах лимита).'),
+      windows,
+      h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: () => { d.windows.push({ days: DAYS.map(x => x[0]), from: '07:00', to: '22:00' }); render(); } }, '+ Интервал времени')),
+      h('div', { class: 'muted' }, 'Интервал, который заканчивается раньше, чем начинается, переходит через полночь (например 20:00–02:00).'),
+      h('details', {}, h('summary', { class: 'muted' }, 'Дополнительно'),
+        h('label', { class: 'field' }, 'Порог активной минуты, КБ (пусто — общий из настроек)'),
+        h('input', { type: 'number', min: 1, step: 64, value: d.threshold_bytes ? Math.round(d.threshold_bytes / 1024) : '', oninput: e => { const v = parseInt(e.target.value, 10); d.threshold_bytes = v > 0 ? v * 1024 : 0; } })),
+      S.draftErr ? h('div', { class: 'err' }, S.draftErr) : null,
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn primary', onclick: saveDraft }, 'Сохранить'),
+        h('button', { class: 'btn', onclick: () => { S.draft = null; render(); } }, 'Отмена'))),
+  ];
+}
+
+async function runSearch(q, box) {
+  const seq = ++searchSeq;
+  box.hidden = false;
+  box.replaceChildren(h('div', { class: 'muted', style: null }, 'Поиск…'));
+  let items;
+  try { items = await api('GET', '/api/catalog?limit=40&q=' + encodeURIComponent(q)); } catch (e) { box.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
+  if (seq !== searchSeq) return;
+  const d = S.draft;
+  if (!d) return;
+  if (!items.length) { box.replaceChildren(h('div', { class: 'muted' }, 'Ничего не найдено')); return; }
+  box.replaceChildren(...items.map(it => {
+    const chosen = d.targets.some(t => t.kind === it.kind && t.id === it.id);
+    return h('button', {
+      type: 'button', disabled: chosen,
+      onclick: () => { d.targets.push({ kind: it.kind, id: it.id, short: it.short }); render(); },
+    }, h('span', { class: 'grow' }, it.long || it.short), h('span', { class: 'muted' }, it.kind === 'group' ? 'категория' : (it.group || '')), chosen ? '✓' : '');
+  }));
+}
+
+async function saveDraft() {
+  const d = clone(S.draft);
+  const isNew = d._new;
+  delete d._new;
+  if (!d.threshold_bytes) delete d.threshold_bytes;
+  if (!d.windows.length) delete d.windows;
+  const err = await saveConfig(c => {
+    const i = c.rules.findIndex(x => x.id === d.id);
+    if (i >= 0) c.rules[i] = d; else c.rules.push(d);
+  }, isNew ? 'Правило создано' : 'Правило сохранено');
+  if (err) { S.draftErr = err; render(); return; }
+  S.draft = null;
+  render();
+}
+
+// ---------- Groups ----------
+const RANDOM_HINT = 'Случайный (частный) MAC: устройство может сменить его, и лимит перестанет действовать. Отключите «Частный адрес Wi-Fi» для домашней сети в настройках устройства.';
+
+function viewGroups() {
+  const out = [];
+  if (!S.hosts) out.push(h('p', { class: 'muted' }, 'Загрузка устройств…'));
+  for (const g of S.cfg.groups) out.push(groupCard(g));
+  const name = h('input', { type: 'text', placeholder: 'Название новой группы', maxlength: 60 });
+  out.push(h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, name),
+    h('button', {
+      class: 'btn primary', onclick: async () => {
+        const n = name.value.trim();
+        if (!n) { name.focus(); return; }
+        const err = await saveConfig(c => { c.groups.push({ id: newId('g'), name: n, hosts: [] }); }, 'Группа создана');
+        if (err) toast(err, true);
+      },
+    }, '+ Группа'))));
+  return out;
+}
+
+function groupCard(g) {
+  const used = S.cfg.rules.filter(r => r.group === g.id);
+  const save = (mutate, msg) => saveConfig(c => mutate(c.groups.find(x => x.id === g.id)), msg).then(err => { if (err) toast(err, true); });
+  const members = g.hosts.map(mac => {
+    const x = S.hostByMac[mac] || { mac };
+    return h('div', { class: 'item' },
+      h('span', { class: 'dot' + (x.active ? ' on' : '') }),
+      h('div', { class: 'grow' }, h('div', {}, x.name || '(неизвестное устройство)'), h('div', { class: 'muted' }, mac + (x.ip ? ' · ' + x.ip : '') + (x.known === false ? ' · роутер его сейчас не видит' : '')),
+        x.random_mac ? h('div', { class: 'warnline' }, '⚠ Случайный MAC') : null),
+      h('button', { class: 'btn danger', onclick: () => save(gg => { gg.hosts = gg.hosts.filter(m => m !== mac); }, 'Устройство убрано из группы') }, 'Убрать'));
+  });
+
+  const filter = h('input', { type: 'search', placeholder: 'Фильтр: имя, IP или MAC' });
+  const list = h('div', { class: 'picker' });
+  const fill = () => {
+    const q = filter.value.trim().toLowerCase();
+    const cands = (S.hosts || []).filter(x => x.known && !g.hosts.includes(x.mac) &&
+      (!q || (x.name || '').toLowerCase().includes(q) || x.mac.includes(q) || (x.ip || '').includes(q))).slice(0, 50);
+    list.replaceChildren(...cands.map(x => h('div', { class: 'item' },
+      h('span', { class: 'dot' + (x.active ? ' on' : '') }),
+      h('div', { class: 'grow' }, h('div', {}, x.name || x.mac), h('div', { class: 'muted' }, x.mac + (x.ip ? ' · ' + x.ip : '') + (x.random_mac ? ' · случайный MAC' : ''))),
+      h('button', { class: 'btn', onclick: () => save(gg => { if (!gg.hosts.includes(x.mac)) gg.hosts.push(x.mac); }, 'Устройство добавлено') }, 'Добавить'))));
+    if (!cands.length) list.replaceChildren(h('div', { class: 'muted' }, 'Нет подходящих устройств'));
+  };
+  filter.addEventListener('input', fill);
+  const picker = h('details', {}, h('summary', { class: 'btn' }, '+ Добавить устройство'), filter, list);
+  picker.addEventListener('toggle', () => { if (picker.open) fill(); });
+
+  const rename = h('input', { type: 'text', value: g.name, maxlength: 60 });
+  return h('div', { class: 'card' },
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, rename),
+      h('button', { class: 'btn', onclick: () => { const n = rename.value.trim(); if (n && n !== g.name) save(gg => { gg.name = n; }, 'Группа переименована'); } }, 'Переименовать')),
+    h('div', { class: 'muted' }, used.length ? 'Правила: ' + used.map(r => r.name).join(', ') : 'Не используется в правилах'),
+    g.hosts.length ? h('div', { class: 'picker' }, members) : h('p', { class: 'muted' }, 'В группе нет устройств.'),
+    g.hosts.some(mac => (S.hostByMac[mac] || {}).random_mac) ? h('div', { class: 'banner hint' }, '⚠ ' + RANDOM_HINT) : null,
+    picker,
+    h('div', { class: 'actions' }, h('button', {
+      class: 'btn danger', disabled: used.length > 0, title: used.length ? 'Группа используется в правилах' : null,
+      onclick: () => { if (confirm(`Удалить группу «${g.name}»?`)) saveConfig(c => { c.groups = c.groups.filter(x => x.id !== g.id); }, 'Группа удалена').then(err => { if (err) toast(err, true); }); },
+    }, 'Удалить группу')));
+}
+
+// ---------- History ----------
+async function loadHistory() {
+  try { S.history = await api('GET', '/api/history?days=' + S.histDays); } catch (e) { toast(e.message, true); }
+  if (S.tab === 'history') render();
+}
+
+function viewHistory() {
+  const rules = S.cfg.rules;
+  if (!rules.length) return h('p', { class: 'muted' }, 'Правил нет.');
+  if (!rules.some(r => r.id === S.histRule)) S.histRule = rules[0].id;
+  const rule = rules.find(r => r.id === S.histRule);
+  const controls = h('div', { class: 'row controls' },
+    h('select', { onchange: e => { S.histRule = e.target.value; render(); } }, rules.map(r => h('option', { value: r.id, selected: r.id === S.histRule ? 'selected' : null }, r.name))),
+    h('select', { onchange: e => { S.histDays = +e.target.value; loadHistory(); } }, [7, 30, 90].map(n => h('option', { value: n, selected: n === S.histDays ? 'selected' : null }, `${n} дней`))));
+  if (!S.history) return [controls, h('p', { class: 'muted' }, 'Загрузка…')];
+
+  const rows = S.history.days.map(d => ({ date: d.date, rd: d.rules[rule.id], partial: false }))
+    .concat([{ date: S.history.today.date, rd: S.history.today.rules[rule.id], partial: true }])
+    .map(x => ({ date: x.date, minutes: x.rd ? x.rd.minutes : 0, hosts: (x.rd && x.rd.hosts) || {}, partial: x.partial,
+      limit: isWeekend(x.date) ? rule.limit_min.weekend : rule.limit_min.weekday }));
+  const total = rows.filter(r => !r.partial).reduce((a, r) => a + r.minutes, 0);
+  const closed = rows.filter(r => !r.partial).length;
+
+  return [controls,
+    h('div', { class: 'card' },
+      h('div', { class: 'title' }, `${rule.name}: минут в день`),
+      h('div', { class: 'muted' }, closed ? `В среднем ${fmtMin(total / closed)} в день за ${closed} дн.` : 'Завершённых дней пока нет — история пополняется в полночь.'),
+      chart(rows),
+      h('div', { class: 'legend' }, h('span', {}, h('span', { class: 'sq' }), 'минуты'), h('span', {}, h('span', { class: 'sq partial' }), 'сегодня (идёт)'), h('span', {}, h('span', { class: 'sw' }), 'лимит (по текущим настройкам)'))),
+    h('div', { class: 'card' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'День'), h('th', { class: 'num' }, 'Минут'), h('th', {}, 'По устройствам'))),
+      h('tbody', {}, rows.slice().reverse().map(r => h('tr', {},
+        h('td', {}, fmtDate(r.date) + (r.partial ? ' (сегодня)' : '')),
+        h('td', { class: 'num' }, fmtMin(r.minutes)),
+        h('td', { class: 'muted' }, Object.entries(r.hosts).filter(([, m]) => m > 0).map(([mac, m]) => `${hostName(mac)}: ${fmtMin(m)}`).join(', ') || '—')))))),
+  ];
+}
+
+// chart draws one series of daily bars with a dashed per-day limit step and a hover tooltip.
+function chart(rows) {
+  const W = Math.max(300, Math.min(760, document.getElementById('view').clientWidth - 30)), H = 200, padL = 34, padB = 22, padT = 8, plotW = W - padL - 4, plotH = H - padT - padB;
+  const maxV = Math.max(60, ...rows.map(r => Math.max(r.minutes, r.limit)));
+  const top = Math.ceil(maxV / 60) * 60;
+  const y = v => padT + plotH - v / top * plotH;
+  const slot = plotW / rows.length, bw = Math.max(2, Math.min(28, slot - 2));
+  const g = [];
+  const stepH = top <= 240 ? 60 : top <= 600 ? 120 : 240;
+  for (let v = 0; v <= top; v += stepH) {
+    g.push(s('line', { class: 'gridline', x1: padL, x2: W - 4, y1: y(v), y2: y(v) }));
+    g.push(s('text', { class: 'axis', x: padL - 6, y: y(v) + 4, 'text-anchor': 'end' }, v / 60 + ' ч'));
+  }
+  const wrap = h('div', { class: 'chart' });
+  const tip = h('div', { class: 'tip', hidden: true });
+  let limitPath = '';
+  rows.forEach((r, i) => {
+    const x = padL + i * slot + (slot - bw) / 2;
+    const bh = Math.max(0, plotH - (y(r.minutes) - padT));
+    const rad = Math.min(4, bw / 2, bh);
+    // bar with rounded top, square base
+    const d = bh > 0 ? `M${x},${y(0)} V${y(r.minutes) + rad} Q${x},${y(r.minutes)} ${x + rad},${y(r.minutes)} H${x + bw - rad} Q${x + bw},${y(r.minutes)} ${x + bw},${y(r.minutes) + rad} V${y(0)} Z` : '';
+    const lx0 = padL + i * slot, lx1 = lx0 + slot;
+    limitPath += `${i ? 'L' : 'M'}${lx0},${y(r.limit)} L${lx1},${y(r.limit)} `;
+    const mark = s('path', { class: 'barmark' + (r.partial ? ' partial' : ''), d });
+    const hit = s('rect', {
+      class: 'hit', x: lx0, y: padT, width: slot, height: plotH,
+      onmouseenter: () => {
+        mark.classList.add('hover');
+        tip.replaceChildren(h('div', {}, h('b', {}, fmtDate(r.date)), r.partial ? ' (идёт)' : ''), h('div', {}, `${fmtMin(r.minutes)} из ${fmtMin(r.limit)}`));
+        tip.hidden = false;
+        const box = wrap.getBoundingClientRect(), k = box.width / W;
+        tip.style.left = Math.min(box.width - 150, Math.max(0, (lx0 + slot / 2) * k - 60)) + 'px';
+        tip.style.top = Math.max(0, y(Math.max(r.minutes, r.limit)) * k - 52) + 'px';
+      },
+      onmouseleave: () => { mark.classList.remove('hover'); tip.hidden = true; },
+    });
+    g.push(mark, hit);
+    const every = Math.ceil(rows.length / Math.max(3, Math.floor(W / 70)));
+    // today's label is always drawn; a regular one too close to it would overlap
+    const nearToday = rows[rows.length - 1].partial && rows.length - 1 - i < Math.ceil(every / 2);
+    if ((i % every === 0 && !nearToday) || r.partial) {
+      g.push(s('text', { class: 'axis', x: lx0 + slot / 2, y: H - 6, 'text-anchor': 'middle' }, r.date.slice(8, 10) + '.' + r.date.slice(5, 7)));
+    }
+  });
+  g.push(s('path', { class: 'limit', d: limitPath }));
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Минуты по дням; точные значения — в таблице ниже' }, g);
+  wrap.append(svg, tip);
+  return wrap;
+}
+
+// ---------- Traffic ----------
+const TR_RANGES = [['3m', '3 мин'], ['1h', '1 час'], ['3h', '3 часа'], ['1d', '1 день']];
+const TR_BY = [['app', 'Приложения'], ['group', 'Категории'], ['host', 'Устройства']];
+const TR_SLOTS = 7; // categorical colors --c1..--c7; the tail folds into "Другие" (--c-other)
+const TR = { by: 'app', mac: '', app: '', range: '3h', speed: false, data: null, err: '', loading: false, loadedAt: 0, slots: {} };
+
+async function loadTraffic() {
+  if (TR.loading) return;
+  TR.loading = true;
+  const q = new URLSearchParams({ by: TR.by, range: TR.range });
+  if (TR.mac) q.set('mac', TR.mac);
+  if (TR.app && TR.by !== 'group') q.set('app', TR.app);
+  try {
+    TR.data = await api('GET', '/api/traffic?' + q);
+    TR.err = '';
+    assignSlots(TR.data.series);
+  } catch (e) { TR.err = e.message; } finally { TR.loading = false; TR.loadedAt = Date.now(); }
+  if (S.tab === 'traffic') render();
+}
+function setTraffic(patch) { Object.assign(TR, patch, { allRows: false }); TR.data = null; render(); loadTraffic(); }
+
+// assignSlots keeps a series' color while it stays on the chart; new series take the lowest free slot.
+function assignSlots(series) {
+  const keys = series.map(x => x.key).filter(k => k !== 'other');
+  const kept = {};
+  for (const k of keys) if (TR.slots[k] != null) kept[k] = TR.slots[k];
+  const used = new Set(Object.values(kept));
+  for (const k of keys) {
+    if (kept[k] != null) continue;
+    let i = 0;
+    while (used.has(i)) i++;
+    kept[k] = i; used.add(i);
+  }
+  TR.slots = kept;
+}
+function seriesColor(key) { return key === 'other' ? 'var(--c-other)' : `var(--c${(TR.slots[key] % TR_SLOTS) + 1})`; }
+
+function fmtBytes(n) {
+  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i && n < 10 ? n.toFixed(1) : Math.round(n)).toString().replace('.', ',') + ' ' + u[i];
+}
+function fmtRate(bytes, step) {
+  let v = bytes * 8 / step;
+  const u = ['бит/с', 'кбит/с', 'Мбит/с', 'Гбит/с'];
+  let i = 0;
+  while (v >= 1000 && i < u.length - 1) { v /= 1000; i++; }
+  return (i && v < 10 ? v.toFixed(1) : Math.round(v)).toString().replace('.', ',') + ' ' + u[i];
+}
+function fmtClock(sec, withSec) {
+  return new Date(sec * 1000).toLocaleTimeString('ru-RU', withSec ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+}
+
+function segmented(items, current, onpick, label) {
+  return h('div', { class: 'seg', role: 'group', 'aria-label': label },
+    items.map(([v, text]) => h('button', { type: 'button', 'aria-pressed': String(v === current), onclick: () => { if (v !== current) onpick(v); } }, text)));
+}
+
+function viewTraffic() {
+  const d = TR.data;
+  const opts = (list, cur, all) => {
+    const items = (list || []).slice();
+    if (cur && !items.some(o => o.id === cur)) items.unshift({ id: cur, name: cur });
+    return [h('option', { value: '' }, all), items.map(o => h('option', { value: o.id, selected: o.id === cur ? 'selected' : null }, o.name))];
+  };
+  const filters = h('div', { class: 'controls' },
+    h('div', { class: 'row' },
+      segmented(TR_BY, TR.by, v => setTraffic({ by: v, app: v === 'group' ? '' : TR.app }), 'Разбивка'),
+      segmented([[false, 'Трафик'], [true, 'Скорость']], TR.speed, v => { TR.speed = v; render(); }, 'Величина'),
+      segmented(TR_RANGES, TR.range, v => setTraffic({ range: v }), 'Период')),
+    h('div', { class: 'row', style: null },
+      h('select', { 'aria-label': 'Устройство', onchange: e => setTraffic({ mac: e.target.value }) }, opts(d && d.hosts, TR.mac, 'Все устройства')),
+      h('select', { 'aria-label': 'Приложение', disabled: TR.by === 'group', title: TR.by === 'group' ? 'В разбивке по категориям приложение не выбирается' : null, onchange: e => setTraffic({ app: e.target.value }) },
+        opts(d && d.apps, TR.app, 'Все приложения')),
+      (TR.mac || TR.app) ? h('button', { class: 'btn', onclick: () => setTraffic({ mac: '', app: '' }) }, 'Сбросить') : null));
+
+  if (TR.err) return [filters, h('div', { class: 'banner bad' }, 'Трафик: ' + TR.err)];
+  if (!d) return [filters, h('p', { class: 'muted' }, 'Загрузка…')];
+  if (!d.series.length || !d.rows) return [filters, h('div', { class: 'card muted' }, 'За выбранный период трафика нет.')];
+
+  const notes = [];
+  if (d.truncated) notes.push('Пар «устройство + приложение» слишком много: показаны недавно активные.');
+  if (d.failed) notes.push(`${d.failed} запрос(ов) к роутеру не удались — часть трафика не показана.`);
+  return [filters,
+    h('div', { class: 'card' },
+      h('div', { class: 'row between' },
+        h('div', {}, h('span', { class: 'big' }, fmtBytes(d.total)), h('span', { class: 'muted' }, ` за ${TR_RANGES.find(r => r[0] === d.range)[1]}`)),
+        h('div', { class: 'muted' }, TR.loading ? 'обновление…' : 'обновлено ' + fmtClock(d.now, true))),
+      trafficChart(d),
+      trafficLegend(d),
+      notes.length ? h('div', { class: 'muted' }, notes.join(' ')) : null),
+    h('div', { class: 'card' }, trafficTable(d)),
+    h('p', { class: 'muted' }, 'Учитывается входящий и исходящий трафик вместе. Последний столбец — текущий интервал, он ещё заполняется.'),
+  ];
+}
+
+// trafficLegend names the chart layers (color, name, total); a click narrows the chart to the application
+// or device.
+function trafficLegend(d) {
+  return h('div', { class: 'legend tlegend' }, d.series.map(x => {
+    const go = x.key === 'other' || d.by === 'group' ? null
+      : d.by === 'host' ? () => setTraffic({ mac: x.key, by: 'app' }) : () => setTraffic({ app: x.key.split('/')[1], by: 'host' });
+    const sq = h('span', { class: 'sq' });
+    sq.style.background = seriesColor(x.key);
+    const body = [sq, h('span', {}, x.name), h('span', { class: 'muted' }, ' ' + fmtBytes(x.total))];
+    return go ? h('button', { type: 'button', class: 'linkbtn', onclick: go }, body) : h('span', {}, body);
+  }));
+}
+
+// trafficTable is the table view: one row per (application or category, device) pair, largest first.
+// The application and the device are links that narrow the chart.
+const TR_ROWS = 30;
+function trafficTable(d) {
+  const rows = TR.allRows ? d.rows : d.rows.slice(0, TR_ROWS);
+  const group = d.by === 'group';
+  const link = (text, go) => go ? h('button', { type: 'button', class: 'linkbtn', onclick: go }, text) : text;
+  return [h('table', { class: 'pairs' },
+    h('thead', {}, h('tr', {},
+      h('th', {}, group ? 'Категория' : 'Приложение'), h('th', {}, 'Устройство'),
+      h('th', { class: 'num' }, 'Трафик'), h('th', { class: 'num' }, 'Доля'))),
+    h('tbody', {}, rows.map(r => {
+      const sq = h('span', { class: 'sq' });
+      sq.style.background = seriesColor(r.series);
+      const appGo = group || TR.app === r.key.split('/')[1] ? null : () => setTraffic({ app: r.key.split('/')[1], by: 'host' });
+      const hostGo = TR.mac === r.mac ? null : () => setTraffic({ mac: r.mac, by: group ? 'group' : 'app' });
+      return h('tr', {},
+        h('td', {}, h('div', { class: 'cellname' }, sq, h('span', {}, link(r.name, appGo), r.sub ? h('span', { class: 'muted sub' }, ' · ' + r.sub) : null))),
+        h('td', {}, link(r.host_name, hostGo), r.host_name !== r.mac ? h('div', { class: 'muted' }, r.mac) : null),
+        h('td', { class: 'num' }, fmtBytes(r.total)),
+        h('td', { class: 'num muted' }, d.total ? (r.total / d.total < 0.01 ? '<1%' : Math.round(r.total / d.total * 100) + '%') : '—'));
+    }))),
+  d.rows.length > TR_ROWS ? h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: () => { TR.allRows = !TR.allRows; render(); } },
+    TR.allRows ? 'Свернуть' : `Показать все (${d.rows.length})`)) : null,
+  h('div', { class: 'muted' }, group ? 'Нажмите на устройство, чтобы увидеть его трафик по категориям.' : 'Нажмите на приложение или устройство, чтобы показать только его.')];
+}
+
+// trafficChart draws stacked bars per bin (largest series at the base) with a per-bin hover tooltip.
+function trafficChart(d) {
+  const n = d.series[0].values.length, step = d.step;
+  const W = Math.max(300, Math.min(760, document.getElementById('view').clientWidth - 30)), H = 220, padL = 62, padB = 22, padT = 8;
+  const plotW = W - padL - 4, plotH = H - padT - padB;
+  const val = b => TR.speed ? b * 8 / step : b;
+  const fmt = b => TR.speed ? fmtRate(b, step) : fmtBytes(b);
+  const stacks = Array.from({ length: n }, (_, i) => d.series.reduce((a, x) => a + x.values[i], 0));
+  const maxB = Math.max(1, ...stacks);
+  // nice top: 1, 2 or 5 times a power of the unit base, in bytes
+  const base = TR.speed ? 1000 : 1024;
+  let top = 1;
+  const vmax = val(maxB);
+  while (top * base <= vmax) top *= base;
+  const cand = [];
+  for (let p = 1; p < base; p *= 10) cand.push(p, 2 * p, 2.5 * p, 5 * p);
+  cand.push(base);
+  const nice = cand.map(k => k * top).find(t => t >= vmax) || base * top;
+  const y = v => padT + plotH - v / nice * plotH;
+  const g = [];
+  for (let k = 0; k <= 4; k++) {
+    const v = nice * k / 4;
+    g.push(s('line', { class: 'gridline', x1: padL, x2: W - 4, y1: y(v), y2: y(v) }));
+    g.push(s('text', { class: 'axis', x: padL - 6, y: y(v) + 4, 'text-anchor': 'end' }, k ? (TR.speed ? fmtRate(v * step / 8, step) : fmtBytes(v)) : '0'));
+  }
+  const slot = plotW / n, bw = Math.max(2, slot - 2);
+  const wrap = h('div', { class: 'chart' });
+  const tip = h('div', { class: 'tip', hidden: true });
+  const every = Math.ceil(n / Math.max(3, Math.floor(plotW / 64)));
+  for (let i = 0; i < n; i++) {
+    const x0 = padL + i * slot, x = x0 + (slot - bw) / 2, partial = i === n - 1;
+    const segs = [];
+    let acc = 0;
+    d.series.forEach(ser => {
+      const v = ser.values[i];
+      if (v <= 0) return;
+      const y1 = y(val(acc)), y2 = y(val(acc + v));
+      acc += v;
+      segs.push({ ser, v, y1, y2 });
+    });
+    segs.forEach((sg, j) => {
+      const hgt = Math.max(1, sg.y1 - sg.y2);
+      const rad = j === segs.length - 1 ? Math.min(4, bw / 2, hgt) : 0; // rounded data-end, square base
+      const yt = sg.y1 - hgt;
+      const path = `M${x},${sg.y1} V${yt + rad} Q${x},${yt} ${x + rad},${yt} H${x + bw - rad} Q${x + bw},${yt} ${x + bw},${yt + rad} V${sg.y1} Z`;
+      const p = s('path', { class: 'seg-mark' + (partial ? ' partial' : ''), d: path });
+      p.style.fill = seriesColor(sg.ser.key);
+      g.push(p);
+    });
+    const t0 = d.start + i * step;
+    g.push(s('rect', {
+      class: 'hit', x: x0, y: padT, width: slot, height: plotH,
+      onmouseenter: () => {
+        const rows = segs.slice().reverse().map(sg => {
+          const sq = h('span', { class: 'sq' });
+          sq.style.background = seriesColor(sg.ser.key);
+          return h('div', { class: 'tiprow' }, sq, h('span', { class: 'grow' }, sg.ser.name), h('b', {}, fmt(sg.v)));
+        });
+        tip.replaceChildren(
+          h('div', {}, h('b', {}, `${fmtClock(t0, step < 60)}–${fmtClock(t0 + step, step < 60)}`), partial ? ' (идёт)' : ''),
+          h('div', { class: 'muted' }, rows.length ? 'Всего ' + fmt(stacks[i]) : 'Трафика нет'), ...rows);
+        tip.hidden = false;
+        // beside the bar, on the side with room for the tooltip's real width
+        const box = wrap.getBoundingClientRect(), k = box.width / W, cx = (x0 + slot / 2) * k, tw = tip.offsetWidth;
+        const left = cx + 12 + tw <= box.width ? cx + 12 : cx - 12 - tw;
+        tip.style.left = Math.max(0, Math.min(box.width - tw, left)) + 'px';
+        tip.style.top = padT * k + 'px';
+      },
+      onmouseleave: () => { tip.hidden = true; },
+    }));
+    // counted from the right: the newest bin (now) is always labelled
+    if ((n - 1 - i) % every === 0) g.push(s('text', { class: 'axis', x: x0 + slot / 2, y: H - 6, 'text-anchor': 'middle' }, fmtClock(t0, step < 60)));
+  }
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Трафик по интервалам; итоги — в таблице ниже' }, g);
+  wrap.append(svg, tip);
+  return wrap;
+}
+
+// ---------- Settings ----------
+function viewSettings() {
+  const st = S.status, c = S.cfg, dg = S.diag || {};
+  const draft = { poll: c.poll_interval_sec, thr: Math.round(c.active_threshold_bytes / 1024), rec: c.ntce_autorecover };
+  let err = h('div', { class: 'err' });
+  const kv = (pairs) => h('dl', { class: 'kv' }, pairs.filter(p => p[1] != null && p[1] !== '').map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  const kb = n => n ? (n / 1024).toFixed(1) + ' МБ' : null;
+  return [
+    ...banners(),
+    h('div', { class: 'card' },
+      h('div', { class: 'row between' }, h('div', { class: 'grow' }, h('div', { class: 'title' }, 'Пауза'), h('div', { class: 'muted' }, 'Снять все блокировки, продолжая считать время.')),
+        h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: st.paused, onchange: e => action('/api/pause', { paused: e.target.checked }, e.target.checked ? 'Пауза включена' : 'Блокировки снова действуют') }), 'пауза'))),
+    h('div', { class: 'card' },
+      h('div', { class: 'title' }, 'Учёт'),
+      h('label', { class: 'field' }, 'Опрашивать роутер'),
+      h('select', { onchange: e => { draft.poll = +e.target.value; } }, [60, 120, 300, 600].map(v => h('option', { value: v, selected: v === c.poll_interval_sec ? 'selected' : null }, `раз в ${v / 60} мин`))),
+      h('div', { class: 'muted' }, 'Чаще — точнее момент блокировки, но больше нагрузка на роутер.'),
+      h('label', { class: 'field' }, 'Минута считается активной от, КБ'),
+      h('input', { type: 'number', min: 1, step: 64, value: draft.thr, oninput: e => { draft.thr = parseInt(e.target.value, 10) || 0; } }),
+      h('div', { class: 'muted' }, 'Фоновые запросы приложения меньше порога не тратят лимит. По умолчанию 512 КБ.'),
+      h('div', { class: 'row' }, h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: c.ntce_autorecover, onchange: e => { draft.rec = e.target.checked; } }),
+        'Включать службу классификации трафика, если роутер её выключил (не чаще раза в час)')),
+      err,
+      h('div', { class: 'actions' }, h('button', {
+        class: 'btn primary', onclick: async () => {
+          const e2 = await saveConfig(cc => { cc.poll_interval_sec = draft.poll; cc.active_threshold_bytes = draft.thr * 1024; cc.ntce_autorecover = draft.rec; }, 'Настройки сохранены');
+          err.textContent = e2;
+        },
+      }, 'Сохранить'))),
+    h('div', { class: 'card' },
+      h('div', { class: 'title' }, 'Диагностика'),
+      kv([
+        ['Версия', st.version], ['Режим', st.mode === 'run' ? 'блокировка (run)' : 'наблюдение (dry-run)'],
+        ['Запущен', fmtTime(st.started_at)], ['Последний опрос', fmtTime(st.last_poll)], ['Опросов', String(st.polls)],
+        ['Аптайм роутера', fmtUptime(st.router_uptime)], ['Часы', st.clock_synced ? 'синхронизированы' : 'НЕ синхронизированы'],
+        ['Служба NTCE', st.ntce.service_enabled ? `работает, устройств в базе: ${st.ntce.database_hosts}` : 'ВЫКЛЮЧЕНА'],
+        ['Память сервиса', kb(dg.rss_kb)], ['Свободно на роутере', dg.mem_available_kb ? `${kb(dg.mem_available_kb)} из ${kb(dg.mem_total_kb)}` : null],
+        ['Ошибка опроса', st.last_error], ['Ошибка блокировки', st.enforce_error],
+      ]),
+      (st.pending_commands || []).length ? [h('div', { class: 'field' }, 'Команды, которые выполнились бы в режиме run:'), h('pre', { class: 'muted' }, st.pending_commands.join('\n'))] : null),
+    h('div', { class: 'card' },
+      h('div', { class: 'title' }, 'Отключение'),
+      h('div', { class: 'muted' }, 'Снимает все блокировки и удаляет профили appquota с роутера. Собственные профили фильтра не меняются. Сервис перестанет блокировать до переустановки.'),
+      h('div', { class: 'actions' }, h('button', {
+        class: 'btn danger solid', disabled: st.uninstalled, onclick: () => {
+          if (confirm('Снять все блокировки и отключить сервис? Вернуть можно только переустановкой.')) action('/api/uninstall', {}, 'Сервис отключён, профили удалены');
+        },
+      }, 'Отключить и удалить профили'))),
+  ];
+}
+
+// ---------- start ----------
+document.getElementById('tabs').addEventListener('click', e => { const t = e.target.closest('button'); if (t) setTab(t.dataset.tab); });
+window.addEventListener('hashchange', () => { const t = location.hash.slice(1); if (t && t !== S.tab) setTab(t); });
+
+async function start() {
+  try {
+    await Promise.all([loadStatus(), loadConfig()]);
+  } catch (e) {
+    document.getElementById('view').replaceChildren(h('div', { class: 'banner bad' }, 'Сервис не отвечает: ' + e.message));
+    setTimeout(start, 10000);
+    return;
+  }
+  const t = location.hash.slice(1);
+  setTab(['today', 'rules', 'groups', 'history', 'traffic', 'settings'].includes(t) ? t : 'today');
+  setInterval(() => {
+    if (document.hidden || S.tab !== 'today') return;
+    loadStatus().then(render).catch(e => toast(e.message, true));
+  }, 30000);
+  // traffic: the 3-minute view moves every few seconds, the others once a minute
+  setInterval(() => {
+    if (document.hidden || S.tab !== 'traffic') return;
+    if (Date.now() - TR.loadedAt >= (TR.range === '3m' ? 15000 : 60000)) loadTraffic();
+  }, 5000);
+  // an installed app is resumed rather than reopened: refresh right away instead of waiting for the timer
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (S.tab === 'traffic') { loadTraffic(); return; }
+    if (S.tab !== 'today') return;
+    loadStatus().then(render).catch(e => toast(e.message, true));
+  });
+}
+start();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* http or private mode: works as a plain page */ });

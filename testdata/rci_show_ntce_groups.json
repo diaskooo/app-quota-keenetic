@@ -1,0 +1,428 @@
+[
+  {
+    "show": {
+      "ntce": {
+        "groups": {
+          "group": [
+            {
+              "id-num": 0,
+              "short": "uncategorized",
+              "long": "Uncategorized",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2048,
+              "short": "generic",
+              "long": "Generic",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2049,
+              "short": "peer-to-peer",
+              "long": "Peer to Peer",
+              "groupset-id": 6,
+              "groupset-short-id": "filetransfering",
+              "groupset-long-id": "File transfering"
+            },
+            {
+              "id-num": 2050,
+              "short": "gaming",
+              "long": "Gaming",
+              "groupset-id": 1,
+              "groupset-short-id": "gaming",
+              "groupset-long-id": "Gaming"
+            },
+            {
+              "id-num": 2051,
+              "short": "tunnel",
+              "long": "Tunnel",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2052,
+              "short": "business",
+              "long": "Business",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2053,
+              "short": "e-commerce",
+              "long": "E-Commerce",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2054,
+              "short": "voice-over-ip",
+              "long": "Voice over IP",
+              "groupset-id": 0,
+              "groupset-short-id": "calling",
+              "groupset-long-id": "Calling and conferencing"
+            },
+            {
+              "id-num": 2055,
+              "short": "messaging",
+              "long": "Messaging",
+              "groupset-id": 0,
+              "groupset-short-id": "calling",
+              "groupset-long-id": "Calling and conferencing"
+            },
+            {
+              "id-num": 2056,
+              "short": "streaming",
+              "long": "Streaming",
+              "groupset-id": 2,
+              "groupset-short-id": "streaming",
+              "groupset-long-id": "Video & Audio streaming"
+            },
+            {
+              "id-num": 2057,
+              "short": "mobile",
+              "long": "Mobile",
+              "groupset-id": 0,
+              "groupset-short-id": "calling",
+              "groupset-long-id": "Calling and conferencing"
+            },
+            {
+              "id-num": 2058,
+              "short": "remote-control",
+              "long": "Remote Control",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2059,
+              "short": "mail",
+              "long": "Mail",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2060,
+              "short": "network-management",
+              "long": "Network Management",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2061,
+              "short": "database",
+              "long": "Database",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2062,
+              "short": "filetransfer",
+              "long": "Filetransfer",
+              "groupset-id": 6,
+              "groupset-short-id": "filetransfering",
+              "groupset-long-id": "File transfering"
+            },
+            {
+              "id-num": 2063,
+              "short": "web",
+              "long": "Web",
+              "groupset-id": 4,
+              "groupset-short-id": "surfing",
+              "groupset-long-id": "Web surfing"
+            },
+            {
+              "id-num": 2064,
+              "short": "conference",
+              "long": "Conference",
+              "groupset-id": 0,
+              "groupset-short-id": "calling",
+              "groupset-long-id": "Calling and conferencing"
+            },
+            {
+              "id-num": 2065,
+              "short": "social",
+              "long": "Social",
+              "groupset-id": 4,
+              "groupset-short-id": "surfing",
+              "groupset-long-id": "Web surfing"
+            },
+            {
+              "id-num": 2066,
+              "short": "sharehosting",
+              "long": "Sharehosting",
+              "groupset-id": 6,
+              "groupset-short-id": "filetransfering",
+              "groupset-long-id": "File transfering"
+            },
+            {
+              "id-num": 2067,
+              "short": "deprecated",
+              "long": "Deprecated",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2068,
+              "short": "industrial",
+              "long": "Industrial",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2069,
+              "short": "encrypted",
+              "long": "Encrypted",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2070,
+              "short": "advertisement-and-analytic-services",
+              "long": "Advertisement and Analytic Services",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2071,
+              "short": "news",
+              "long": "News",
+              "groupset-id": 4,
+              "groupset-short-id": "surfing",
+              "groupset-long-id": "Web surfing"
+            },
+            {
+              "id-num": 2072,
+              "short": "health-and-fitness",
+              "long": "Health and Fitness",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2073,
+              "short": "cloud-and-cdn-services",
+              "long": "Cloud and CDN Services",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2074,
+              "short": "navigation",
+              "long": "Navigation",
+              "groupset-id": 4,
+              "groupset-short-id": "surfing",
+              "groupset-long-id": "Web surfing"
+            },
+            {
+              "id-num": 2075,
+              "short": "finance",
+              "long": "Finance",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2076,
+              "short": "travel-and-transportation",
+              "long": "Travel and Transportation",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2077,
+              "short": "pornography",
+              "long": "Pornography",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2078,
+              "short": "books-and-magazines",
+              "long": "Books and Magazines",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2079,
+              "short": "audio-entertainment",
+              "long": "Audio Entertainment",
+              "groupset-id": 2,
+              "groupset-short-id": "streaming",
+              "groupset-long-id": "Video & Audio streaming"
+            },
+            {
+              "id-num": 2080,
+              "short": "education",
+              "long": "Education",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2081,
+              "short": "m2m-and-iot",
+              "long": "M2M and IoT",
+              "groupset-id": 0,
+              "groupset-short-id": "calling",
+              "groupset-long-id": "Calling and conferencing"
+            },
+            {
+              "id-num": 2082,
+              "short": "device-security",
+              "long": "Device Security",
+              "groupset-id": 4,
+              "groupset-short-id": "surfing",
+              "groupset-long-id": "Web surfing"
+            },
+            {
+              "id-num": 2083,
+              "short": "multimedia-service-providers",
+              "long": "Multimedia Service Providers",
+              "groupset-id": 2,
+              "groupset-short-id": "streaming",
+              "groupset-long-id": "Video & Audio streaming"
+            },
+            {
+              "id-num": 2084,
+              "short": "organizers",
+              "long": "Organizers",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2085,
+              "short": "enterprise-services",
+              "long": "Enterprise Services",
+              "groupset-id": 4,
+              "groupset-short-id": "surfing",
+              "groupset-long-id": "Web surfing"
+            },
+            {
+              "id-num": 2086,
+              "short": "app-stores-and-os-updates",
+              "long": "App-Stores and OS Updates",
+              "groupset-id": 6,
+              "groupset-short-id": "filetransfering",
+              "groupset-long-id": "File transfering"
+            },
+            {
+              "id-num": 2087,
+              "short": "browsers",
+              "long": "Browsers",
+              "groupset-id": 4,
+              "groupset-short-id": "surfing",
+              "groupset-long-id": "Web surfing"
+            },
+            {
+              "id-num": 2089,
+              "short": "moved",
+              "long": "Moved",
+              "groupset-id": 5,
+              "groupset-short-id": "other",
+              "groupset-long-id": "Other"
+            },
+            {
+              "id-num": 2090,
+              "short": "wallet",
+              "long": "Wallet",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2091,
+              "short": "certificate-authority",
+              "long": "Certificate Authority",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2092,
+              "short": "virtual-and-augmented-reality",
+              "long": "Virtual and Augmented Reality",
+              "groupset-id": 1,
+              "groupset-short-id": "gaming",
+              "groupset-long-id": "Gaming"
+            },
+            {
+              "id-num": 2093,
+              "short": "smart-home",
+              "long": "Smart Home",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2094,
+              "short": "development-tools-and-services",
+              "long": "Development Tools and Services",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2095,
+              "short": "search-engine",
+              "long": "Search Engine",
+              "groupset-id": 4,
+              "groupset-short-id": "surfing",
+              "groupset-long-id": "Web surfing"
+            },
+            {
+              "id-num": 2096,
+              "short": "food-and-drink",
+              "long": "Food and Drink",
+              "groupset-id": 4,
+              "groupset-short-id": "surfing",
+              "groupset-long-id": "Web surfing"
+            },
+            {
+              "id-num": 2097,
+              "short": "artificial-intelligence",
+              "long": "Artificial Intelligence",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2098,
+              "short": "cryptocurrency",
+              "long": "Cryptocurrency",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            },
+            {
+              "id-num": 2099,
+              "short": "governmental",
+              "long": "Governmental",
+              "groupset-id": 3,
+              "groupset-short-id": "work",
+              "groupset-long-id": "Work & Learn from home"
+            }
+          ]
+        }
+      }
+    }
+  }
+]

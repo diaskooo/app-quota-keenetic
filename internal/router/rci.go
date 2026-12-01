@@ -1,0 +1,359 @@
+package router
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// DefaultEndpoint is the RCI endpoint available without authentication from inside the router.
+const DefaultEndpoint = "http://127.0.0.1:79/rci/"
+
+// RCI talks to KeeneticOS through its JSON RCI API (batched POST requests).
+type RCI struct {
+	Endpoint string
+	Client   *http.Client
+}
+
+// NewRCI returns a client for the given endpoint with a sane timeout.
+func NewRCI(endpoint string) *RCI {
+	if endpoint == "" {
+		endpoint = DefaultEndpoint
+	}
+	return &RCI{Endpoint: endpoint, Client: &http.Client{Timeout: 10 * time.Second}}
+}
+
+// stream sends a batch of commands and returns the response body for the caller to decode (and close).
+func (c *RCI) stream(ctx context.Context, cmds []any) (io.ReadCloser, error) {
+	body, err := json.Marshal(cmds)
+	if err != nil {
+		return nil, fmt.Errorf("rci: encode request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("rci: new request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("rci: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
+		resp.Body.Close()
+		return nil, fmt.Errorf("rci: HTTP %d: %s", resp.StatusCode, raw)
+	}
+	return resp.Body, nil
+}
+
+// do sends a batch of commands and returns the raw answer for each, in order.
+func (c *RCI) do(ctx context.Context, cmds []any) ([]json.RawMessage, error) {
+	body, err := c.stream(ctx, cmds)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	raw, err := io.ReadAll(io.LimitReader(body, 16<<20))
+	if err != nil {
+		return nil, fmt.Errorf("rci: read response: %w", err)
+	}
+	var out []json.RawMessage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("rci: decode response: %w", err)
+	}
+	if len(out) != len(cmds) {
+		return nil, fmt.Errorf("rci: got %d answers for %d commands", len(out), len(cmds))
+	}
+	return out, nil
+}
+
+// show builds {"show": {a: {b: ... args}}} for a path like "ntce", "rrd".
+func show(args map[string]any, path ...string) map[string]any {
+	var node any = args
+	if args == nil {
+		node = map[string]any{}
+	}
+	for i := len(path) - 1; i >= 0; i-- {
+		node = map[string]any{path[i]: node}
+	}
+	return map[string]any{"show": node}
+}
+
+// status is the error/message block KeeneticOS attaches to answers.
+type status struct {
+	Status  string `json:"status"`
+	Code    string `json:"code"`
+	Ident   string `json:"ident"`
+	Message string `json:"message"`
+}
+
+func firstError(st []status) *status {
+	for i := range st {
+		if st[i].Status == "error" {
+			return &st[i]
+		}
+	}
+	return nil
+}
+
+// State implements Router.
+func (c *RCI) State(ctx context.Context) (State, error) {
+	ans, err := c.do(ctx, []any{
+		show(nil, "system"),
+		show(nil, "ntp", "status"),
+		show(nil, "clock", "date"),
+		show(nil, "ntce", "status"),
+		show(nil, "ntce", "hosts"),
+		show(nil, "running-config"),
+	})
+	if err != nil {
+		return State{}, err
+	}
+	return parseState(ans)
+}
+
+func parseState(ans []json.RawMessage) (State, error) {
+	var st State
+	var sys struct {
+		Show struct {
+			System struct {
+				Uptime json.Number `json:"uptime"`
+			} `json:"system"`
+		} `json:"show"`
+	}
+	if err := json.Unmarshal(ans[0], &sys); err != nil {
+		return st, fmt.Errorf("parse show system: %w", err)
+	}
+	up, err := strconv.ParseFloat(sys.Show.System.Uptime.String(), 64)
+	if err != nil {
+		return st, fmt.Errorf("parse uptime %q: %w", sys.Show.System.Uptime, err)
+	}
+	st.Uptime = up
+
+	var ntp struct {
+		Show struct {
+			NTP struct {
+				Status struct {
+					Synchronized bool `json:"synchronized"`
+				} `json:"status"`
+			} `json:"ntp"`
+		} `json:"show"`
+	}
+	if err := json.Unmarshal(ans[1], &ntp); err != nil {
+		return st, fmt.Errorf("parse show ntp status: %w", err)
+	}
+	st.Synced = ntp.Show.NTP.Status.Synchronized
+
+	zone, err := parseZone(ans[2])
+	if err != nil {
+		return st, err
+	}
+	st.Zone = zone
+
+	var ns struct {
+		Show struct {
+			NTCE struct {
+				Status struct {
+					Database struct {
+						Hosts int `json:"hosts"`
+					} `json:"database"`
+				} `json:"status"`
+			} `json:"ntce"`
+		} `json:"show"`
+	}
+	if err := json.Unmarshal(ans[3], &ns); err != nil {
+		return st, fmt.Errorf("parse show ntce status: %w", err)
+	}
+	st.NTCE.DatabaseHosts = ns.Show.NTCE.Status.Database.Hosts
+
+	present, err := parsePresent(ans[4])
+	if err != nil {
+		return st, err
+	}
+	st.Present = present
+
+	lines, err := parseRunningConfig(ans[5])
+	if err != nil {
+		return st, err
+	}
+	st.NTCE.ServiceEnabled = hasLine(lines, "service ntce")
+	st.Filter = ParseFilter(lines)
+	return st, nil
+}
+
+func parseZone(raw json.RawMessage) (*time.Location, error) {
+	var cd struct {
+		Show struct {
+			Clock struct {
+				Date struct {
+					TZ []struct {
+						Locality  string `json:"locality"`
+						StdOffset int    `json:"stdoffset"`
+					} `json:"tz"`
+				} `json:"date"`
+			} `json:"clock"`
+		} `json:"show"`
+	}
+	if err := json.Unmarshal(raw, &cd); err != nil {
+		return nil, fmt.Errorf("parse show clock date: %w", err)
+	}
+	tz := cd.Show.Clock.Date.TZ
+	if len(tz) == 0 {
+		return time.UTC, nil
+	}
+	// The zone database (handles DST) comes from ZONEINFO / the system, else from the copy embedded by
+	// cmd/appquota (time/tzdata); the fixed standard offset is left for unknown locality names.
+	if loc, err := time.LoadLocation(tz[0].Locality); err == nil && tz[0].Locality != "" {
+		return loc, nil
+	}
+	return time.FixedZone(tz[0].Locality, tz[0].StdOffset), nil
+}
+
+func parsePresent(raw json.RawMessage) (map[string]map[Target]bool, error) {
+	var h struct {
+		Show struct {
+			NTCE struct {
+				Hosts struct {
+					Host []struct {
+						MAC         string `json:"mac"`
+						Application []struct {
+							ID      int `json:"id-num"`
+							GroupID int `json:"group-id"`
+						} `json:"application"`
+					} `json:"host"`
+				} `json:"hosts"`
+			} `json:"ntce"`
+		} `json:"show"`
+	}
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return nil, fmt.Errorf("parse show ntce hosts: %w", err)
+	}
+	out := make(map[string]map[Target]bool, len(h.Show.NTCE.Hosts.Host))
+	for _, host := range h.Show.NTCE.Hosts.Host {
+		mac := strings.ToLower(host.MAC)
+		set := out[mac]
+		if set == nil {
+			set = make(map[Target]bool)
+			out[mac] = set
+		}
+		for _, app := range host.Application {
+			set[Target{Kind: KindApplication, ID: app.ID}] = true
+			set[Target{Kind: KindGroup, ID: app.GroupID}] = true
+		}
+	}
+	return out, nil
+}
+
+func parseRunningConfig(raw json.RawMessage) ([]string, error) {
+	var rc struct {
+		Show struct {
+			RunningConfig struct {
+				Message []string `json:"message"`
+			} `json:"running-config"`
+		} `json:"show"`
+	}
+	if err := json.Unmarshal(raw, &rc); err != nil {
+		return nil, fmt.Errorf("parse show running-config: %w", err)
+	}
+	return rc.Show.RunningConfig.Message, nil
+}
+
+func hasLine(lines []string, want string) bool {
+	for _, line := range lines {
+		if strings.TrimSpace(line) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// Series implements Router. All queries go in one RCI batch.
+func (c *RCI) Series(ctx context.Context, qs []Query) ([]Series, error) {
+	if len(qs) == 0 {
+		return nil, nil
+	}
+	cmds := make([]any, len(qs))
+	for i, q := range qs {
+		args := map[string]any{
+			"mac":    q.MAC,
+			"attrib": "sumbytes",
+			"detail": q.Detail,
+		}
+		switch q.Target.Kind {
+		case KindApplication:
+			args["application"] = true
+			args["application-id"] = q.Target.ID
+		case KindGroup:
+			args["group"] = true
+			args["group-id"] = q.Target.ID
+		default:
+			return nil, fmt.Errorf("rci: unknown target kind %q", q.Target.Kind)
+		}
+		cmds[i] = show(args, "ntce", "rrd")
+	}
+	ans, err := c.do(ctx, cmds)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Series, len(qs))
+	for i, raw := range ans {
+		out[i] = parseSeries(qs[i], raw)
+	}
+	return out, nil
+}
+
+func parseSeries(q Query, raw json.RawMessage) Series {
+	s := Series{Query: q}
+	var r struct {
+		Show struct {
+			NTCE struct {
+				RRD struct {
+					Data []struct {
+						T json.Number `json:"t"`
+						V int64       `json:"v"`
+					} `json:"data"`
+					Status []status `json:"status"`
+				} `json:"rrd"`
+			} `json:"ntce"`
+		} `json:"show"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		s.Err = fmt.Errorf("parse rrd %s %s/%d: %w", q.MAC, q.Target.Kind, q.Target.ID, err)
+		return s
+	}
+	rrd := r.Show.NTCE.RRD
+	if e := firstError(rrd.Status); e != nil {
+		if isMissing(e) {
+			s.Missing = true
+			return s
+		}
+		s.Err = fmt.Errorf("rrd %s %s/%d: %s: %s", q.MAC, q.Target.Kind, q.Target.ID, e.Ident, e.Message)
+		return s
+	}
+	s.Points = make([]Point, 0, len(rrd.Data))
+	for _, d := range rrd.Data {
+		t, err := strconv.ParseFloat(d.T.String(), 64)
+		if err != nil {
+			s.Err = fmt.Errorf("rrd %s: bad t %q: %w", q.MAC, d.T, err)
+			s.Points = nil
+			return s
+		}
+		s.Points = append(s.Points, Point{Uptime: t, Bytes: d.V})
+	}
+	return s
+}
+
+// isMissing reports router errors that mean "this host has no data for the target".
+func isMissing(e *status) bool {
+	if e.Ident != "Ntce::Database" {
+		return false
+	}
+	m := strings.ToLower(e.Message)
+	return strings.Contains(m, "not found") || strings.Contains(m, "is absent")
+}

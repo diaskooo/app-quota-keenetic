@@ -1,0 +1,17 @@
+# build output
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# local planning / agent state
+/.claude
+
+# secrets and router dumps that were not sanitized
+*.local.*
+/testdata/raw/
+.env
+
+# router backups (contain secrets)
+/backup/

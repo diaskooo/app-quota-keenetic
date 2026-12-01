@@ -1,0 +1,22 @@
+[
+  {
+    "show": {
+      "system": {
+        "hostname": "keenetic",
+        "domainname": "redacted",
+        "cpuload": 30,
+        "memory": "92572/131072",
+        "swap": "12892/131068",
+        "memtotal": 131072,
+        "memfree": 13472,
+        "membuffers": 3612,
+        "memcache": 21416,
+        "swaptotal": 131068,
+        "swapfree": 118176,
+        "uptime": "5362",
+        "conntotal": 16384,
+        "connfree": 15906
+      }
+    }
+  }
+]

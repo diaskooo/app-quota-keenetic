@@ -1,0 +1,392 @@
+// Command demo serves the appquota web UI with synthetic data, without a router: for working on the page
+// and for the README screenshots. Devices, MACs and traffic are made up (MACs from the ranges in AGENTS.md).
+//
+//	go run ./tools/demo            # http://127.0.0.1:8090
+//	go run ./tools/demo -listen 127.0.0.1:9000
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"math"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/diaskooo/app-quota-keenetic/internal/policy"
+	"github.com/diaskooo/app-quota-keenetic/internal/router"
+	"github.com/diaskooo/app-quota-keenetic/internal/service"
+	"github.com/diaskooo/app-quota-keenetic/internal/store"
+	"github.com/diaskooo/app-quota-keenetic/internal/web"
+)
+
+const (
+	tablet = "02:00:00:00:0a:01"
+	phone  = "02:00:00:00:0a:02"
+	laptop = "00:00:5e:00:53:01"
+	tv     = "00:00:5e:00:53:02"
+	guest  = "02:00:00:00:00:07"
+)
+
+var hostNames = map[string]string{tablet: "Планшет", phone: "Телефон", laptop: "Ноутбук", tv: "Телевизор", guest: "Galaxy-A15"}
+
+// apps are the NTCE applications and groups the demo traffic uses.
+var apps = []struct {
+	t     router.Target
+	short string
+	long  string
+	group string
+}{
+	{router.Target{Kind: router.KindApplication, ID: 28}, "youtube", "YouTube", "Streaming"},
+	{router.Target{Kind: router.KindApplication, ID: 2087}, "youtube-kids", "YouTube Kids", "Streaming"},
+	{router.Target{Kind: router.KindApplication, ID: 1501}, "tiktok", "TikTok", "Social networks"},
+	{router.Target{Kind: router.KindApplication, ID: 340}, "roblox", "Roblox", "Gaming"},
+	{router.Target{Kind: router.KindApplication, ID: 89}, "netflix", "Netflix", "Streaming"},
+	{router.Target{Kind: router.KindApplication, ID: 61}, "telegram", "Telegram", "Messaging"},
+	{router.Target{Kind: router.KindApplication, ID: 512}, "steam", "Steam", "Gaming"},
+}
+
+type demo struct {
+	mu     sync.Mutex
+	cfg    *store.Config
+	status service.Status
+	start  time.Time
+	ov     map[string]store.Overrides // today's manual actions per rule
+}
+
+func main() {
+	listen := flag.String("listen", "127.0.0.1:8090", "address")
+	flag.Parse()
+	d := newDemo()
+	log.Printf("demo UI: http://%s", *listen)
+	log.Fatal(http.ListenAndServe(*listen, web.NewHandler(d)))
+}
+
+func newDemo() *demo {
+	cfg := &store.Config{
+		Version: 1, Enabled: true, PollIntervalSec: 300, ThresholdBytes: 512 << 10, Listen: "127.0.0.1:8091", NTCEAutorecover: true,
+		Groups: []store.Group{
+			{ID: "kids", Name: "Дети", Hosts: []string{tablet, phone}},
+			{ID: "living", Name: "Гостиная", Hosts: []string{tv}},
+		},
+		Rules: []store.Rule{
+			{ID: "youtube", Name: "YouTube", Enabled: true, Group: "kids",
+				Targets:  []store.Target{{Kind: router.KindApplication, ID: 28, Short: "youtube"}, {Kind: router.KindApplication, ID: 2087, Short: "youtube-kids"}},
+				LimitMin: store.Limits{Weekday: 120, Weekend: 180},
+				Windows:  []store.Window{{Days: []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}, From: "07:00", To: "22:00"}}},
+			{ID: "games", Name: "Игры", Enabled: true, Group: "kids",
+				Targets:  []store.Target{{Kind: router.KindGroup, ID: 2050, Short: "gaming"}},
+				LimitMin: store.Limits{Weekday: 60, Weekend: 180},
+				Windows: []store.Window{
+					{Days: []string{"mon", "tue", "wed", "thu", "fri"}, From: "15:00", To: "21:00"},
+					{Days: []string{"sat", "sun"}, From: "09:00", To: "00:30"}}},
+			{ID: "tiktok", Name: "TikTok", Enabled: true, Group: "kids",
+				Targets:  []store.Target{{Kind: router.KindApplication, ID: 1501, Short: "tiktok"}},
+				LimitMin: store.Limits{Weekday: 30, Weekend: 60}},
+			{ID: "tv", Name: "Netflix", Enabled: false, Group: "living",
+				Targets:  []store.Target{{Kind: router.KindApplication, ID: 89, Short: "netflix"}},
+				LimitMin: store.Limits{Weekday: 90, Weekend: 180}},
+		},
+	}
+	now := time.Now()
+	d := &demo{cfg: cfg, start: now.Add(-26 * time.Hour), ov: map[string]store.Overrides{"tiktok": {BonusMin: 15}}}
+	d.status = service.Status{
+		Version: "demo", Mode: service.ModeRun, StartedAt: d.start, ClockSynced: true, Uptime: 93600,
+		NTCE: router.NTCEHealth{ServiceEnabled: true, DatabaseHosts: 5},
+		Events: []service.Event{
+			{At: now.Add(-3 * time.Hour), Text: "Игры: лимит исчерпан, доступ закрыт."},
+			{At: now.Add(-95 * time.Minute), Text: "TikTok: добавлено 15 мин."},
+			{At: now.Add(-40 * time.Minute), Text: "Настройки изменены."},
+		},
+	}
+	d.refresh(now)
+	return d
+}
+
+// usedToday is the made-up usage of each rule today, split per device.
+var usedToday = map[string]map[string]int{
+	"youtube": {tablet: 71, phone: 24},
+	"games":   {tablet: 60},
+	"tiktok":  {phone: 12},
+	"tv":      {tv: 0},
+}
+
+func (d *demo) refresh(now time.Time) {
+	d.status.LastPoll = now.Truncate(5 * time.Minute)
+	d.status.Polls = int(now.Sub(d.start) / (5 * time.Minute))
+	d.status.Today = now.Format("2006-01-02")
+	d.status.Rules = nil
+	weekend := now.Weekday() == time.Saturday || now.Weekday() == time.Sunday
+	for _, r := range d.cfg.Rules {
+		limit := r.LimitMin.Weekday
+		if weekend {
+			limit = r.LimitMin.Weekend
+		}
+		ov := d.ov[r.ID]
+		ov.Date = d.status.Today
+		limit += ov.BonusMin
+		used := 0
+		var hosts []service.HostStatus
+		for _, g := range d.cfg.Groups {
+			if g.ID != r.Group {
+				continue
+			}
+			for _, mac := range g.Hosts {
+				m := usedToday[r.ID][mac]
+				used += m
+				hosts = append(hosts, service.HostStatus{MAC: mac, Minutes: m})
+			}
+		}
+		rs := service.RuleStatus{ID: r.ID, Name: r.Name, Group: r.Group, Enabled: r.Enabled, Limit: limit, Used: used,
+			Remaining: max(limit-used, 0), InWindow: true, Overrides: ov, Hosts: hosts}
+		switch {
+		case ov.BlockNow:
+			rs.Blocked, rs.Reason = true, policy.ReasonManual
+		case ov.UnblockToday:
+		case used >= limit:
+			rs.Blocked, rs.Reason = true, policy.ReasonLimit
+		}
+		rs.Blocked = rs.Blocked && r.Enabled && !d.status.Paused
+		d.status.Rules = append(d.status.Rules, rs)
+	}
+	sort.SliceStable(d.status.Rules, func(i, j int) bool { return d.status.Rules[i].Name < d.status.Rules[j].Name })
+}
+
+// --- web.Controller ----------------------------------------------------------------------------------
+
+func (d *demo) Status() service.Status {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.refresh(time.Now())
+	return d.status
+}
+
+func (d *demo) override(rule string, f func(*store.Overrides)) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.ov[rule]
+	f(&o)
+	d.ov[rule] = o
+	return nil
+}
+
+func (d *demo) Bonus(rule string, minutes int) error {
+	return d.override(rule, func(o *store.Overrides) { o.BonusMin += minutes })
+}
+func (d *demo) BlockNow(rule string) error {
+	return d.override(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday = true, false })
+}
+func (d *demo) UnblockToday(rule string) error {
+	return d.override(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday = false, true })
+}
+func (d *demo) ResetOverrides(rule string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.ov, rule)
+	return nil
+}
+func (d *demo) SetPaused(p bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.status.Paused = p
+}
+func (d *demo) Apply(context.Context) error { return nil }
+func (d *demo) Uninstall(context.Context) error {
+	return errors.New("в демо-режиме недоступно")
+}
+func (d *demo) Wake() {}
+
+func revision(c *store.Config) string {
+	raw, _ := json.Marshal(c)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
+
+func (d *demo) Config() (*store.Config, string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	raw, _ := json.Marshal(d.cfg)
+	var c store.Config
+	_ = json.Unmarshal(raw, &c)
+	return &c, revision(d.cfg)
+}
+
+func (d *demo) UpdateConfig(raw []byte, ifRevision string) (string, error) {
+	c, err := store.ParseConfig(raw)
+	if err != nil {
+		return "", &service.ConfigError{Err: err}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ifRevision != "" && ifRevision != revision(d.cfg) {
+		return "", service.ErrConflict
+	}
+	d.cfg = c
+	d.status.Events = append(d.status.Events, service.Event{At: time.Now(), Text: "Настройки изменены."})
+	return revision(c), nil
+}
+
+func (d *demo) Hosts(context.Context) ([]service.HostInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ips := map[string]string{tablet: "192.168.1.34", phone: "192.168.1.35", laptop: "192.168.1.20", tv: "192.168.1.40", guest: "192.168.1.57"}
+	var out []service.HostInfo
+	for _, mac := range []string{tablet, phone, laptop, tv, guest} {
+		h := service.HostInfo{Host: router.Host{MAC: mac, Name: hostNames[mac], IP: ips[mac], Active: mac != tv, Segment: "Home"},
+			Known: true, Random: service.IsRandomMAC(mac)}
+		for _, g := range d.cfg.Groups {
+			for _, m := range g.Hosts {
+				if m == mac {
+					h.Groups = append(h.Groups, g.ID)
+				}
+			}
+		}
+		if mac == guest {
+			h.SeenRules = []string{"youtube", "tiktok"}
+		}
+		out = append(out, h)
+	}
+	return out, nil
+}
+
+func (d *demo) Catalog(_ context.Context, q string, limit int) ([]router.CatalogItem, error) {
+	all := []router.CatalogItem{
+		{Kind: router.KindGroup, ID: 2050, Short: "gaming", Long: "Gaming"},
+		{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"},
+		{Kind: router.KindGroup, ID: 2061, Short: "social-networks", Long: "Social networks"},
+	}
+	for _, a := range apps {
+		all = append(all, router.CatalogItem{Kind: router.KindApplication, ID: a.t.ID, Short: a.short, Long: a.long, Group: a.group})
+	}
+	var out []router.CatalogItem
+	q = strings.ToLower(q)
+	for _, it := range all {
+		if q == "" || strings.Contains(strings.ToLower(it.Short+" "+it.Long), q) {
+			out = append(out, it)
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// wave is a deterministic pseudo-random value in [0,1) for the synthetic series.
+func wave(seed, i int) float64 {
+	x := math.Sin(float64(seed*7919+i*104729)) * 43758.5453
+	return x - math.Floor(x)
+}
+
+func (d *demo) History(days int) (service.History, error) {
+	now := time.Now()
+	var h service.History
+	for i := days; i >= 1; i-- {
+		day := now.AddDate(0, 0, -i)
+		weekend := day.Weekday() == time.Saturday || day.Weekday() == time.Sunday
+		rec := store.DayRecord{Date: day.Format("2006-01-02"), Rules: map[string]store.RuleDay{}}
+		for k, r := range []string{"youtube", "games", "tiktok"} {
+			limit := map[string][2]int{"youtube": {120, 180}, "games": {60, 180}, "tiktok": {30, 60}}[r]
+			l := limit[0]
+			if weekend {
+				l = limit[1]
+			}
+			m := int(float64(l) * (0.45 + 0.6*wave(k, i)))
+			m = min(m, l)
+			t := int(float64(m) * (0.5 + 0.4*wave(k+9, i)))
+			rec.Rules[r] = store.RuleDay{Minutes: m, Hosts: map[string]int{tablet: t, phone: m - t}}
+		}
+		h.Days = append(h.Days, rec)
+	}
+	h.Today = store.DayRecord{Date: now.Format("2006-01-02"), Rules: map[string]store.RuleDay{}}
+	for r, by := range usedToday {
+		sum := 0
+		for _, m := range by {
+			sum += m
+		}
+		h.Today.Rules[r] = store.RuleDay{Minutes: sum, Hosts: by}
+	}
+	return h, nil
+}
+
+// pairs is the made-up traffic: device, application and its mean bytes per minute.
+var pairs = []struct {
+	mac  string
+	app  int
+	rate float64
+}{
+	{tablet, 0, 9e6}, {tablet, 3, 1.2e6}, {tablet, 1, 2.5e6},
+	{phone, 2, 4e6}, {phone, 0, 3e6}, {phone, 5, 3e5},
+	{laptop, 6, 6e6}, {laptop, 5, 5e5}, {tv, 4, 1.4e7}, {guest, 0, 2e6},
+}
+
+func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traffic, error) {
+	steps := map[string][2]int{"3m": {3, 60}, "1h": {60, 60}, "3h": {180, 60}, "1d": {1350, 64}}
+	sp, ok := steps[q.Range]
+	if !ok {
+		return service.Traffic{}, fmt.Errorf("range %q", q.Range)
+	}
+	step, n := sp[0], sp[1]
+	now := time.Now().Unix()
+	t := service.Traffic{Range: q.Range, By: q.By, Step: step, Now: now, Start: now - int64(step*(n-1)) - now%int64(step)}
+	app := func(i int) (key, name, sub string) {
+		a := apps[pairs[i].app]
+		return "application/" + strconv.Itoa(a.t.ID), a.long, a.group
+	}
+	series := map[string]*service.TrafficSeries{}
+	var order []string
+	for i, p := range pairs {
+		if q.MAC != "" && p.mac != q.MAC || q.App != 0 && apps[p.app].t.ID != q.App {
+			continue
+		}
+		akey, aname, asub := app(i)
+		key, name, sub := akey, aname, asub
+		switch q.By {
+		case "host":
+			key, name, sub = p.mac, hostNames[p.mac], p.mac
+		case "group":
+			key, name = "group/"+asub, asub
+			sub = ""
+		}
+		s := series[key]
+		if s == nil {
+			s = &service.TrafficSeries{Key: key, Name: name, Sub: sub, Values: make([]int64, n)}
+			series[key] = s
+			order = append(order, key)
+		}
+		var total int64
+		for b := 0; b < n; b++ {
+			// activity comes in sessions: quiet stretches between bursts
+			on := wave(i+31, b/6) > 0.35
+			v := 0.0
+			if on {
+				v = p.rate * float64(step) / 60 * (0.4 + 1.2*wave(i, b))
+			}
+			s.Values[b] += int64(v)
+			total += int64(v)
+		}
+		s.Total += total
+		t.Total += total
+		t.Rows = append(t.Rows, service.TrafficRow{Key: akey, Name: aname, Sub: asub, MAC: p.mac, HostName: hostNames[p.mac], Series: key, Total: total})
+	}
+	for _, k := range order {
+		t.Series = append(t.Series, *series[k])
+	}
+	sort.SliceStable(t.Series, func(i, j int) bool { return t.Series[i].Total > t.Series[j].Total })
+	sort.SliceStable(t.Rows, func(i, j int) bool { return t.Rows[i].Total > t.Rows[j].Total })
+	for _, mac := range []string{tablet, phone, laptop, tv, guest} {
+		t.Hosts = append(t.Hosts, service.TrafficOption{ID: mac, Name: hostNames[mac], Sub: mac})
+	}
+	for _, a := range apps {
+		t.Apps = append(t.Apps, service.TrafficOption{ID: strconv.Itoa(a.t.ID), Name: a.long, Sub: a.group})
+	}
+	return t, nil
+}

@@ -1,0 +1,16 @@
+[
+  {
+    "show": {
+      "ntp": {
+        "status": {
+          "elapsed": 125,
+          "server": "2.pool.ntp.org",
+          "accurate": true,
+          "synchronized": true,
+          "ndsstime": false,
+          "usertime": false
+        }
+      }
+    }
+  }
+]

@@ -1,0 +1,33 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # git describe → version embedded in the binary
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false # standard library only: no go.sum, nothing to cache
+      - name: Checks
+        run: |
+          pwsh ./build.ps1 vet
+          pwsh ./build.ps1 test
+      - name: Archives (mipsel, aarch64)
+        run: pwsh ./build.ps1 package
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/appquota-mipsel.tar.gz dist/appquota-aarch64.tar.gz
+          --title "$GITHUB_REF_NAME" --generate-notes
+          $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)

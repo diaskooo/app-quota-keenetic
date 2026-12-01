@@ -1,0 +1,35 @@
+[
+  {
+    "show": {
+      "clock": {
+        "date": {
+          "weekday": 1,
+          "day": 30,
+          "month": 11,
+          "year": 2026,
+          "hour": 17,
+          "min": 42,
+          "sec": 34,
+          "msec": 65,
+          "dst": "inactive",
+          "tz": [
+            {
+              "locality": "Asia/Almaty",
+              "stdoffset": 18000,
+              "dstoffset": 0,
+              "usesdst": false,
+              "rule": "<+05>-5",
+              "custom": false,
+              "country": [
+                {
+                  "code": "KZ",
+                  "pref": true
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+]

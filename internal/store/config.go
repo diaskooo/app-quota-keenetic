@@ -1,0 +1,276 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+
+	"github.com/diaskooo/app-quota-keenetic/internal/router"
+)
+
+// Defaults.
+const (
+	DefaultPollIntervalSec = 300
+	DefaultThresholdBytes  = 512 * 1024
+	DefaultListen          = "127.0.0.1:8091"
+)
+
+// Config is the user configuration (/opt/etc/appquota/config.json).
+type Config struct {
+	Version         int     `json:"version"`
+	Enabled         bool    `json:"enabled"`
+	PollIntervalSec int     `json:"poll_interval_sec"`
+	ThresholdBytes  int64   `json:"active_threshold_bytes"`
+	Listen          string  `json:"listen"`
+	NTCEAutorecover bool    `json:"ntce_autorecover"`
+	Groups          []Group `json:"groups"`
+	Rules           []Rule  `json:"rules"`
+}
+
+// Group is a set of devices sharing one quota per rule.
+type Group struct {
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Hosts []string `json:"hosts"` // MAC addresses, lower case
+}
+
+// Target is an NTCE application or group, with its short name for filter profiles.
+type Target struct {
+	Kind  router.TargetKind `json:"kind"`
+	ID    int               `json:"id"`
+	Short string            `json:"short"`
+}
+
+// RouterTarget returns the router-level identity of the target.
+func (t Target) RouterTarget() router.Target { return router.Target{Kind: t.Kind, ID: t.ID} }
+
+// Limits are minutes per day.
+type Limits struct {
+	Weekday int `json:"weekday"`
+	Weekend int `json:"weekend"`
+}
+
+// Window is an allowed time range on the listed days. A window whose To is not after From
+// crosses midnight and belongs to the day it starts on.
+type Window struct {
+	Days []string `json:"days"`
+	From string   `json:"from"` // HH:MM
+	To   string   `json:"to"`   // HH:MM, "24:00" allowed
+}
+
+// Rule is a daily quota for a set of targets applied to a group.
+type Rule struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Enabled        bool     `json:"enabled"`
+	Group          string   `json:"group"`
+	Targets        []Target `json:"targets"`
+	ThresholdBytes int64    `json:"threshold_bytes,omitempty"` // 0 = config default
+	LimitMin       Limits   `json:"limit_min"`
+	Windows        []Window `json:"windows,omitempty"` // empty = allowed all day
+}
+
+// Threshold returns the effective "active minute" threshold of a rule.
+func (c *Config) Threshold(r Rule) int64 {
+	if r.ThresholdBytes > 0 {
+		return r.ThresholdBytes
+	}
+	return c.ThresholdBytes
+}
+
+// GroupByID finds a group.
+func (c *Config) GroupByID(id string) (Group, bool) {
+	for _, g := range c.Groups {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return Group{}, false
+}
+
+// ApplyDefaults fills zero values with defaults.
+func (c *Config) ApplyDefaults() {
+	if c.Version == 0 {
+		c.Version = 1
+	}
+	if c.PollIntervalSec == 0 {
+		c.PollIntervalSec = DefaultPollIntervalSec
+	}
+	if c.ThresholdBytes == 0 {
+		c.ThresholdBytes = DefaultThresholdBytes
+	}
+	if c.Listen == "" {
+		c.Listen = DefaultListen
+	}
+	for gi := range c.Groups {
+		for hi, h := range c.Groups[gi].Hosts {
+			c.Groups[gi].Hosts[hi] = strings.ToLower(strings.TrimSpace(h))
+		}
+	}
+}
+
+var (
+	idRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	macRe   = regexp.MustCompile(`^([0-9a-f]{2}:){5}[0-9a-f]{2}$`)
+	shortRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
+	hhmmRe  = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$`)
+	dayIDs  = map[string]bool{"mon": true, "tue": true, "wed": true, "thu": true, "fri": true, "sat": true, "sun": true}
+)
+
+// ValidShort reports whether an NTCE short name can be used in a filter profile command (no spaces or quotes;
+// a few service entries of the catalog, such as "Keenetic Cloud", have them).
+func ValidShort(s string) bool { return shortRe.MatchString(s) }
+
+// Validate checks the config and returns all problems found, joined.
+func (c *Config) Validate() error {
+	var errs []error
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+
+	if c.Version != 1 {
+		add("version: поддерживается только 1, получено %d", c.Version)
+	}
+	if c.PollIntervalSec < 60 || c.PollIntervalSec > 3600 {
+		add("poll_interval_sec: должно быть от 60 до 3600, получено %d", c.PollIntervalSec)
+	}
+	if c.ThresholdBytes < 1024 {
+		add("active_threshold_bytes: минимум 1024, получено %d", c.ThresholdBytes)
+	}
+	if !strings.HasPrefix(c.Listen, "127.0.0.1:") {
+		add("listen: сервис должен слушать только 127.0.0.1, получено %q", c.Listen)
+	}
+
+	groups := map[string]bool{}
+	for i, g := range c.Groups {
+		where := fmt.Sprintf("groups[%d] (%s)", i, g.ID)
+		if !idRe.MatchString(g.ID) {
+			add("%s: id должен состоять из a-z, 0-9, _ и -", where)
+		}
+		if groups[g.ID] {
+			add("%s: id повторяется", where)
+		}
+		groups[g.ID] = true
+		if strings.TrimSpace(g.Name) == "" {
+			add("%s: пустое имя", where)
+		}
+		seen := map[string]bool{}
+		for _, h := range g.Hosts {
+			if !macRe.MatchString(h) {
+				add("%s: некорректный MAC %q", where, h)
+			}
+			if seen[h] {
+				add("%s: MAC %s повторяется", where, h)
+			}
+			seen[h] = true
+		}
+	}
+
+	rules := map[string]bool{}
+	for i, r := range c.Rules {
+		where := fmt.Sprintf("rules[%d] (%s)", i, r.ID)
+		if !idRe.MatchString(r.ID) {
+			add("%s: id должен состоять из a-z, 0-9, _ и -", where)
+		}
+		if rules[r.ID] {
+			add("%s: id повторяется", where)
+		}
+		rules[r.ID] = true
+		if strings.TrimSpace(r.Name) == "" {
+			add("%s: пустое имя", where)
+		}
+		if !groups[r.Group] {
+			add("%s: группа %q не существует", where, r.Group)
+		}
+		if len(r.Targets) == 0 {
+			add("%s: нет ни одного приложения или категории", where)
+		}
+		tseen := map[router.Target]bool{}
+		for _, t := range r.Targets {
+			if t.Kind != router.KindApplication && t.Kind != router.KindGroup {
+				add("%s: неизвестный тип цели %q", where, t.Kind)
+			}
+			if t.ID < 0 {
+				add("%s: отрицательный id цели %d", where, t.ID)
+			}
+			if strings.TrimSpace(t.Short) == "" {
+				add("%s: у цели %s/%d нет short-имени", where, t.Kind, t.ID)
+			} else if !ValidShort(t.Short) {
+				add("%s: цель %q нельзя использовать в профиле фильтра (пробелы или спецсимволы в имени)", where, t.Short)
+			}
+			if tseen[t.RouterTarget()] {
+				add("%s: цель %s/%d повторяется", where, t.Kind, t.ID)
+			}
+			tseen[t.RouterTarget()] = true
+		}
+		if r.ThresholdBytes != 0 && r.ThresholdBytes < 1024 {
+			add("%s: threshold_bytes минимум 1024, получено %d", where, r.ThresholdBytes)
+		}
+		for _, v := range []struct {
+			name string
+			min  int
+		}{{"weekday", r.LimitMin.Weekday}, {"weekend", r.LimitMin.Weekend}} {
+			if v.min < 0 || v.min > 1440 {
+				add("%s: limit_min.%s должно быть от 0 до 1440, получено %d", where, v.name, v.min)
+			}
+		}
+		for wi, w := range r.Windows {
+			ww := fmt.Sprintf("%s windows[%d]", where, wi)
+			if len(w.Days) == 0 {
+				add("%s: не указаны дни", ww)
+			}
+			for _, d := range w.Days {
+				if !dayIDs[d] {
+					add("%s: неизвестный день %q (mon..sun)", ww, d)
+				}
+			}
+			if !hhmmRe.MatchString(w.From) || w.From == "24:00" {
+				add("%s: from должно быть HH:MM, получено %q", ww, w.From)
+			}
+			if !hhmmRe.MatchString(w.To) {
+				add("%s: to должно быть HH:MM или 24:00, получено %q", ww, w.To)
+			}
+			if w.From == w.To {
+				add("%s: пустое окно (from = to)", ww)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// LoadConfig reads, defaults and validates a config file.
+func LoadConfig(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	return ParseConfig(raw)
+}
+
+// ParseConfig decodes, defaults and validates a config. Unknown fields are rejected.
+func ParseConfig(raw []byte) (*Config, error) {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("decode config: %w", err)
+	}
+	c.ApplyDefaults()
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config:\n%w", err)
+	}
+	return &c, nil
+}
+
+// SaveConfig validates and atomically writes the config.
+func SaveConfig(path string, c *Config) error {
+	if err := c.Validate(); err != nil {
+		return fmt.Errorf("invalid config:\n%w", err)
+	}
+	raw, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode config: %w", err)
+	}
+	return WriteFileAtomic(path, append(raw, '\n'), 0o644)
+}

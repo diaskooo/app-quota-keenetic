@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # git describe for the version string
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false # standard library only: no go.sum, nothing to cache
+      - name: gofmt + go vet
+        run: pwsh ./build.ps1 vet
+      - name: go test -race
+        run: pwsh ./build.ps1 test
+      - name: Router builds (mipsel, aarch64) + archives
+        run: pwsh ./build.ps1 package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appquota-archives
+          path: dist/appquota-*.tar.gz
+          retention-days: 14

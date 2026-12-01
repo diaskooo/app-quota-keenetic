@@ -1,0 +1,45 @@
+# RCI API KeeneticOS — что используется (проверено на 5.02.B.5.0-4)
+
+Запросы — `POST /rci/` с JSON-массивом команд; ответ — массив той же длины, в том же порядке.
+С ПК нужна авторизация (`GET /auth` → `X-NDM-Realm`, `X-NDM-Challenge`; `POST /auth {login, password: sha256(challenge + md5(login:realm:password))}`).
+Изнутри роутера `http://127.0.0.1:79/rci/` по данным форума — без авторизации (проверить в M1, T1.2 п.1).
+
+Фикстуры: `testdata/rci_*.json` (сняты `tools/capture.ps1`, обезличены).
+
+## История трафика хоста по приложению / категории
+
+```json
+[{"show":{"ntce":{"rrd":{"mac":"02:00:00:00:0a:01","application":true,"application-id":28,"attrib":"sumbytes","detail":1}}}}]
+```
+Ответ: `{"show":{"ntce":{"rrd":{"data":[{"t":"5314.500000","v":3418212}, …]}}}}` — 64 точки, новые первыми.
+`t` — аптайм роутера в секундах (строка с дробной частью), `v` — байты за интервал.
+
+| detail | шаг | окно |
+|---|---|---|
+| 0 | 3 с | ~3 мин |
+| 1 | 60 с | ~64 мин |
+| 2 | 180 с | ~3,2 ч |
+| 3 | 1350 с | ~24 ч |
+
+Категория: `"group":true,"group-id":2056` вместо `application`/`application-id` (формат ответа тот же — сверить по `rci_show_ntce_rrd_detail*.json`).
+`attrib`: `rxbytes | txbytes | sumbytes | rxspeed | txspeed | sumspeed`.
+
+Ошибки (в `status[]`, `status:"error"`):
+- неизвестный ID: `ident: "Ntce::Database"`, `message: "\"<mac>\": ID 999999 not found."`;
+- нет данных по хосту/приложению: `… application data is absent for host "<mac>"` (CLI) — трактовать как пустой ряд;
+- неверные имена параметров: `ident: "Command::Root"`, `message: "no input …"`.
+
+Неудачные варианты имён (для справки): `{"mac","application":28,"attribute"}`, `{"host","application":28,"attrib"}` → `no input`.
+
+## Сетевой график (без разбивки по хостам)
+
+```json
+[{"show":{"ntce":{"chart":{"applications":true,"attributes":"sumbytes","detail":1,"items":"28,223"}}}}]
+```
+Так строит график веб-интерфейс «Монитор трафика». Параметр `mac` игнорируется → для квот по устройствам не подходит.
+
+## Прочее
+- `show ip hotspot` — хосты (`mac`, `name`, `hostname`, `ip`, `active`, `rxbytes`, `txbytes` — с загрузки роутера).
+- `show ntce applications` / `groups` — каталог (`id-num`, `short`, `long`, `group-id`); ~1,2 МБ JSON, кэшировать.
+- `show ntce status` — состояние сборщика (`accounter`, `database.hosts`) — индикатор здоровья учёта.
+- `show clock date` — локальное время (`year…sec`), `tz[0].locality` (`Asia/Almaty`), `stdoffset`. Поле синхронизации NTP — найти в M1.

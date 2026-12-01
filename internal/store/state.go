@@ -1,0 +1,153 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"sort"
+
+	"github.com/diaskooo/app-quota-keenetic/internal/usage"
+)
+
+// State is the persisted runtime state (/opt/var/appquota/state.json).
+type State struct {
+	Version int           `json:"version"`
+	Day     string        `json:"day"` // local date the ledger's "today" refers to
+	Ledger  *usage.Ledger `json:"ledger"`
+	// Seen records when a target was last seen active on a host (mac -> "kind/id" -> unix seconds).
+	// "show ntce hosts" lists only applications with open connections, but their rrd history stays
+	// for an hour+, so recently seen targets keep being queried after the app is closed.
+	Seen map[string]map[string]int64 `json:"seen"`
+
+	Overrides   map[string]Overrides  `json:"overrides"`    // rule -> today's manual actions
+	Blocks      map[string][]Interval `json:"blocks"`       // rule -> periods its targets were actually blocked
+	Paused      bool                  `json:"paused"`       // global switch: no blocks, accounting continues
+	Uninstalled bool                  `json:"uninstalled"`  // after uninstall: never enroll again
+	LastRecover int64                 `json:"last_recover"` // unix time of the last "service ntce" auto-recovery
+}
+
+// Overrides are the parent's manual actions for one local day.
+type Overrides struct {
+	Date         string `json:"date"`
+	BonusMin     int    `json:"bonus_min"`
+	BlockNow     bool   `json:"block_now"`
+	UnblockToday bool   `json:"unblock_today"`
+}
+
+// For returns the overrides if they belong to date, otherwise empty overrides for date.
+func (o Overrides) For(date string) Overrides {
+	if o.Date != date {
+		return Overrides{Date: date}
+	}
+	return o
+}
+
+// Interval is a half-open minute range [From, To); To == 0 means still open.
+type Interval struct {
+	From usage.Minute `json:"from"`
+	To   usage.Minute `json:"to,omitempty"`
+}
+
+// Contains reports whether m falls in the interval.
+func (i Interval) Contains(m usage.Minute) bool { return m >= i.From && (i.To == 0 || m < i.To) }
+
+// NewState returns an empty state.
+func NewState() *State {
+	return &State{Version: 1, Ledger: usage.NewLedger(), Seen: map[string]map[string]int64{},
+		Overrides: map[string]Overrides{}, Blocks: map[string][]Interval{}}
+}
+
+// LoadState reads the state; a missing file yields a fresh state. A corrupt file is an error:
+// the caller decides whether to start over (and keeps the broken file for inspection).
+func LoadState(path string) (*State, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return NewState(), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read state: %w", err)
+	}
+	st := NewState()
+	if err := json.Unmarshal(raw, st); err != nil {
+		return nil, fmt.Errorf("decode state %s: %w", path, err)
+	}
+	if st.Ledger == nil {
+		st.Ledger = usage.NewLedger()
+	}
+	if st.Seen == nil {
+		st.Seen = map[string]map[string]int64{}
+	}
+	if st.Overrides == nil {
+		st.Overrides = map[string]Overrides{}
+	}
+	if st.Blocks == nil {
+		st.Blocks = map[string][]Interval{}
+	}
+	return st, nil
+}
+
+// SaveState writes the state atomically.
+func SaveState(path string, st *State) error {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("encode state: %w", err)
+	}
+	return WriteFileAtomic(path, raw, 0o644)
+}
+
+// DayRecord is the daily summary kept in history.json.
+type DayRecord struct {
+	Date  string             `json:"date"`
+	Rules map[string]RuleDay `json:"rules"`
+}
+
+// RuleDay is a rule's usage on one day.
+type RuleDay struct {
+	Minutes int            `json:"minutes"`
+	Hosts   map[string]int `json:"hosts,omitempty"`
+}
+
+// LoadHistory reads history.json (missing file = empty history), oldest first.
+func LoadHistory(path string) ([]DayRecord, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read history: %w", err)
+	}
+	var h []DayRecord
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return nil, fmt.Errorf("decode history %s: %w", path, err)
+	}
+	return h, nil
+}
+
+// AppendHistory adds or replaces the record for rec.Date, keeps the newest `keep` days and writes atomically.
+func AppendHistory(path string, rec DayRecord, keep int) error {
+	h, err := LoadHistory(path)
+	if err != nil {
+		return err
+	}
+	replaced := false
+	for i := range h {
+		if h[i].Date == rec.Date {
+			h[i] = rec
+			replaced = true
+		}
+	}
+	if !replaced {
+		h = append(h, rec)
+	}
+	sort.Slice(h, func(i, j int) bool { return h[i].Date < h[j].Date })
+	if keep > 0 && len(h) > keep {
+		h = h[len(h)-keep:]
+	}
+	raw, err := json.Marshal(h)
+	if err != nil {
+		return fmt.Errorf("encode history: %w", err)
+	}
+	return WriteFileAtomic(path, raw, 0o644)
+}

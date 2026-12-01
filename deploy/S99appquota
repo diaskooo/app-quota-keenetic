@@ -1,0 +1,97 @@
+#!/bin/sh
+# appquota — Entware init script with a restart supervisor.
+# start: runs a supervisor loop that restarts appquota after a crash (backoff 5 s .. 5 min).
+# stop:  SIGTERM to the supervisor, which forwards it to appquota (graceful: state is saved);
+#        a supervisor or service process that does not exit in time is killed.
+
+MODE=dry-run   # dry-run | run
+BIN=/opt/sbin/appquota
+CONF=/opt/etc/appquota/config.json
+STATE_DIR=/opt/var/appquota
+LOG=/tmp/appquota.log
+PIDFILE=/opt/var/run/appquota.pid
+export GOMEMLIMIT=8MiB GOGC=50
+export ZONEINFO=/opt/share/zoneinfo   # Entware zoneinfo, if installed (the binary has its own copy as a fallback)
+
+supervise() {
+	child=""; nap=""
+	# The pidfile belongs to the init script (start writes it, stop removes it): a supervisor that outlived
+	# a timed-out stop must not delete the pidfile of the next start.
+	trap '[ -n "$nap" ] && kill "$nap" 2>/dev/null; [ -n "$child" ] && kill -TERM "$child" 2>/dev/null && wait "$child"; exit 0' TERM INT
+	backoff=5
+	while :; do
+		started=$(date +%s)
+		"$BIN" "$MODE" -config "$CONF" -state-dir "$STATE_DIR" -log "$LOG" &
+		child=$!
+		wait "$child"
+		rc=$?
+		child=""
+		# ran long enough -> treat as a fresh failure, reset backoff
+		[ $(( $(date +%s) - started )) -gt 600 ] && backoff=5
+		echo "$(date '+%Y/%m/%d %H:%M:%S') supervisor: appquota exited rc=$rc, restart in ${backoff}s" >> "$LOG"
+		# sleep in the background: a signal interrupts "wait" at once, while a foreground sleep would delay
+		# the trap until the pause (up to 5 min) is over
+		sleep "$backoff" &
+		nap=$!
+		wait "$nap"
+		nap=""
+		backoff=$(( backoff * 2 )); [ "$backoff" -gt 300 ] && backoff=300
+	done
+}
+
+# The pidfile lives on flash and survives a reboot, when its PID may already belong to another
+# process: trust it only if that process is this script's supervisor (a forked copy of this script).
+running() {
+	[ -f "$PIDFILE" ] || return 1
+	pid=$(cat "$PIDFILE")
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+	tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | grep -q 'S99appquota'
+}
+
+# PIDs of service processes (not "appquota uninstall" or "version" run by hand).
+service_pids() {
+	for p in /proc/[0-9]*; do
+		tr '\0' ' ' 2>/dev/null < "$p/cmdline" | grep -qE "^$BIN (run|dry-run) " && echo "${p#/proc/}"
+	done
+}
+
+case "$1" in
+start)
+	if running; then echo "appquota: already running"; exit 0; fi
+	[ -x "$BIN" ] || { echo "appquota: $BIN not found"; exit 1; }
+	mkdir -p "$STATE_DIR" "$(dirname "$PIDFILE")"
+	supervise </dev/null >/dev/null 2>&1 &
+	echo $! > "$PIDFILE"
+	echo "appquota: started ($MODE)"
+	;;
+stop)
+	if running; then
+		pid=$(cat "$PIDFILE")
+		kill -TERM "$pid"
+		i=0; while running && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
+		if running; then
+			echo "appquota: supervisor did not stop in 20 s, killing it"
+			kill -KILL "$pid" 2>/dev/null
+		fi
+	fi
+	# a service process left without its supervisor: stop it too, or "uninstall" would race with it
+	left=$(service_pids)
+	if [ -n "$left" ]; then
+		kill -TERM $left 2>/dev/null
+		i=0; while [ -n "$(service_pids)" ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
+		left=$(service_pids)
+		[ -n "$left" ] && kill -KILL $left 2>/dev/null
+	fi
+	rm -f "$PIDFILE"
+	echo "appquota: stopped"
+	;;
+restart)
+	"$0" stop; "$0" start
+	;;
+status)
+	if running; then echo "appquota: running (supervisor $(cat "$PIDFILE"))"; else echo "appquota: stopped"; exit 1; fi
+	;;
+*)
+	echo "usage: $0 {start|stop|restart|status}"; exit 2
+	;;
+esac

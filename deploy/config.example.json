@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "enabled": true,
+  "poll_interval_sec": 300,
+  "active_threshold_bytes": 524288,
+  "listen": "127.0.0.1:8091",
+  "ntce_autorecover": true,
+  "groups": [
+    {"id": "kids", "name": "Дети", "hosts": ["02:00:00:00:0a:01", "02:00:00:00:0a:02"]}
+  ],
+  "rules": [
+    {
+      "id": "youtube", "name": "YouTube", "enabled": true, "group": "kids",
+      "targets": [
+        {"kind": "application", "id": 28, "short": "youtube"},
+        {"kind": "application", "id": 223, "short": "youtube-com"},
+        {"kind": "application", "id": 771, "short": "youtube-music"},
+        {"kind": "application", "id": 1020, "short": "youtube-go"},
+        {"kind": "application", "id": 2087, "short": "youtube-kids"},
+        {"kind": "application", "id": 2092, "short": "youtube-tv"}
+      ],
+      "limit_min": {"weekday": 120, "weekend": 120},
+      "windows": [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "07:00", "to": "22:00"}]
+    },
+    {
+      "id": "games", "name": "Игры", "enabled": true, "group": "kids",
+      "targets": [
+        {"kind": "group", "id": 2050, "short": "gaming"}
+      ],
+      "limit_min": {"weekday": 60, "weekend": 180},
+      "windows": [
+        {"days": ["mon","tue","wed","thu","fri"], "from": "15:00", "to": "21:00"},
+        {"days": ["sat","sun"], "from": "09:00", "to": "00:30"}
+      ]
+    }
+  ]
+}

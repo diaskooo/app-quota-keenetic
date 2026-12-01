@@ -1,0 +1,86 @@
+package router
+
+import (
+	"context"
+	"time"
+)
+
+// TargetKind is the kind of NTCE entity a quota rule targets.
+type TargetKind string
+
+const (
+	KindApplication TargetKind = "application"
+	KindGroup       TargetKind = "group"
+)
+
+// Target is an NTCE application or application group (category).
+type Target struct {
+	Kind TargetKind `json:"kind"`
+	ID   int        `json:"id"`
+}
+
+// Query asks for the traffic history of one target on one host.
+// Detail selects the rrd resolution: 0 = 3 s, 1 = 60 s, 2 = 180 s, 3 = 1350 s buckets (64 points each).
+type Query struct {
+	MAC    string
+	Target Target
+	Detail int
+}
+
+// StepSeconds returns the bucket width of an rrd detail level.
+func StepSeconds(detail int) float64 {
+	switch detail {
+	case 0:
+		return 3
+	case 1:
+		return 60
+	case 2:
+		return 180
+	default:
+		return 1350
+	}
+}
+
+// Point is one rrd bucket: Uptime is the router uptime (seconds) the bucket is stamped with,
+// Bytes the traffic within the bucket.
+type Point struct {
+	Uptime float64
+	Bytes  int64
+}
+
+// Series is the answer to a Query. Missing means the router has no data for this target on this host
+// (never seen / unknown id) — callers treat it as zero traffic. Err is set when this particular query failed.
+type Series struct {
+	Query   Query
+	Points  []Point // newest first, as returned by the router
+	Missing bool
+	Err     error
+}
+
+// NTCEHealth describes whether the traffic classifier is alive and accounting.
+type NTCEHealth struct {
+	ServiceEnabled bool `json:"service_enabled"` // "service ntce" present in running-config
+	DatabaseHosts  int  `json:"database_hosts"`  // hosts in the statistics database
+}
+
+// State is the per-cycle snapshot of router facts the service needs.
+type State struct {
+	Uptime  float64        // seconds since boot
+	Synced  bool           // NTP synchronized
+	Zone    *time.Location // router local time zone
+	NTCE    NTCEHealth
+	Present map[string]map[Target]bool // MAC -> targets (applications and their groups) seen on the host
+	Filter  FilterConfig               // NTCE filter profiles and assignments from running-config
+}
+
+// Router is the only abstraction in the project: the real RCI client and a fake for tests.
+type Router interface {
+	State(ctx context.Context) (State, error)
+	Series(ctx context.Context, qs []Query) ([]Series, error)
+	// Exec runs CLI commands in order; per-command errors are reported in the results.
+	Exec(ctx context.Context, cmds []string) ([]ExecResult, error)
+	// Hosts lists the devices the router knows (for choosing group members in the UI).
+	Hosts(ctx context.Context) ([]Host, error)
+	// Catalog lists NTCE applications and groups (large; callers cache it).
+	Catalog(ctx context.Context) ([]CatalogItem, error)
+}

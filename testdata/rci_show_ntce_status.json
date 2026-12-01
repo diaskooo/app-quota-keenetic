@@ -1,0 +1,38 @@
+[
+  {
+    "show": {
+      "ntce": {
+        "status": {
+          "accounter": {
+            "applications-events": 0,
+            "groups-events": 0,
+            "memory": {
+              "applications-events": 0,
+              "groups-events": 0,
+              "total": 0
+            }
+          },
+          "event": {
+            "count": 0,
+            "memory": {
+              "total": 0
+            }
+          },
+          "database": {
+            "hosts": 8,
+            "applications": 232,
+            "groups": 111,
+            "attributes": 9,
+            "memory": {
+              "applications": 5957760,
+              "groups": 2850480,
+              "attributes": 231120,
+              "total": 9039360,
+              "limit": 1322
+            }
+          }
+        }
+      }
+    }
+  }
+]

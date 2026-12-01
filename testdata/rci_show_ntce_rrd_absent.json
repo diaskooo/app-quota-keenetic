@@ -1,0 +1,18 @@
+[
+  {
+    "show": {
+      "ntce": {
+        "rrd": {
+          "status": [
+            {
+              "status": "error",
+              "code": "13632188",
+              "ident": "Ntce::Database",
+              "message": "\"02:00:00:00:0a:01\": ID 999999 not found."
+            }
+          ]
+        }
+      }
+    }
+  }
+]

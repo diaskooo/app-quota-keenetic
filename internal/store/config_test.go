@@ -1,0 +1,138 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const validConfig = `{
+  "version": 1,
+  "enabled": true,
+  "ntce_autorecover": true,
+  "groups": [{"id": "kids", "name": "Дети", "hosts": ["02:00:00:00:0A:01"]}],
+  "rules": [{
+    "id": "youtube", "name": "YouTube", "enabled": true, "group": "kids",
+    "targets": [
+      {"kind": "application", "id": 28, "short": "youtube"},
+      {"kind": "application", "id": 2087, "short": "youtube-kids"}
+    ],
+    "limit_min": {"weekday": 120, "weekend": 120},
+    "windows": [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "07:00", "to": "22:00"}]
+  }]
+}`
+
+func TestParseConfigValidAppliesDefaults(t *testing.T) {
+	c, err := ParseConfig([]byte(validConfig))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if c.PollIntervalSec != DefaultPollIntervalSec || c.ThresholdBytes != DefaultThresholdBytes || c.Listen != DefaultListen {
+		t.Errorf("defaults not applied: %+v", c)
+	}
+	if got := c.Groups[0].Hosts[0]; got != "02:00:00:00:0a:01" {
+		t.Errorf("MAC not normalized: %q", got)
+	}
+	if got := c.Threshold(c.Rules[0]); got != DefaultThresholdBytes {
+		t.Errorf("Threshold = %d, want default", got)
+	}
+	c.Rules[0].ThresholdBytes = 4096
+	if got := c.Threshold(c.Rules[0]); got != 4096 {
+		t.Errorf("Threshold = %d, want rule override 4096", got)
+	}
+}
+
+func TestParseConfigRejects(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(string) string
+		wantErr string
+	}{
+		{"unknown field", func(s string) string { return strings.Replace(s, `"version": 1`, `"version": 1, "bogus": 1`, 1) }, "unknown field"},
+		{"missing group", func(s string) string { return strings.Replace(s, `"group": "kids"`, `"group": "nope"`, 1) }, `группа "nope" не существует`},
+		{"negative limit", func(s string) string { return strings.Replace(s, `"weekday": 120`, `"weekday": -1`, 1) }, "limit_min.weekday"},
+		{"limit over a day", func(s string) string { return strings.Replace(s, `"weekend": 120`, `"weekend": 1441`, 1) }, "limit_min.weekend"},
+		{"bad window time", func(s string) string { return strings.Replace(s, `"from": "07:00"`, `"from": "7:00"`, 1) }, "from должно быть HH:MM"},
+		{"empty window", func(s string) string { return strings.Replace(s, `"to": "22:00"`, `"to": "07:00"`, 1) }, "пустое окно"},
+		{"bad day", func(s string) string { return strings.Replace(s, `"mon",`, `"monday",`, 1) }, `неизвестный день "monday"`},
+		{"bad mac", func(s string) string { return strings.Replace(s, `02:00:00:00:0A:01`, `02-00-00-00-0a-01`, 1) }, "некорректный MAC"},
+		{"no targets", func(s string) string {
+			i := strings.Index(s, `"targets": [`)
+			j := strings.Index(s, `],`+"\n"+`    "limit_min"`)
+			return s[:i] + `"targets": [` + s[j:]
+		}, "нет ни одного приложения"},
+		{"duplicate target", func(s string) string {
+			return strings.Replace(s, `"id": 2087, "short": "youtube-kids"`, `"id": 28, "short": "youtube"`, 1)
+		}, "повторяется"},
+		{"target name unusable in CLI", func(s string) string {
+			return strings.Replace(s, `"short": "youtube-kids"`, `"short": "Keenetic Cloud"`, 1)
+		}, "нельзя использовать в профиле"},
+		{"bad target kind", func(s string) string {
+			return strings.Replace(s, `"kind": "application", "id": 28`, `"kind": "app", "id": 28`, 1)
+		}, `неизвестный тип цели "app"`},
+		{"poll too fast", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "poll_interval_sec": 5`, 1)
+		}, "poll_interval_sec"},
+		{"listen not loopback", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "listen": "0.0.0.0:8091"`, 1)
+		}, "только 127.0.0.1"},
+		{"tiny rule threshold", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "threshold_bytes": 10,`, 1)
+		}, "threshold_bytes минимум"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseConfig([]byte(tt.mutate(validConfig)))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateReportsAllErrors(t *testing.T) {
+	c, err := ParseConfig([]byte(validConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Rules[0].Group = "nope"
+	c.Rules[0].LimitMin.Weekday = -5
+	err = c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "nope") || !strings.Contains(err.Error(), "weekday") {
+		t.Errorf("want both problems reported, got %v", err)
+	}
+}
+
+func TestSaveConfigAtomicAndKeepsOldOnInvalid(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "etc", "config.json")
+	c, err := ParseConfig([]byte(validConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveConfig(path, c); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	back, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if back.Rules[0].LimitMin.Weekday != 120 {
+		t.Errorf("round trip lost data: %+v", back.Rules[0])
+	}
+	before, _ := os.ReadFile(path)
+
+	c.Rules[0].Group = "nope"
+	if err := SaveConfig(path, c); err == nil {
+		t.Fatal("SaveConfig accepted an invalid config")
+	}
+	after, _ := os.ReadFile(path)
+	if string(before) != string(after) {
+		t.Error("invalid save modified the existing file")
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	if len(entries) != 1 {
+		t.Errorf("temp files left behind: %v", entries)
+	}
+}
