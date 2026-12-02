@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -105,6 +106,9 @@ func homeFilter() router.FilterConfig {
 func (r *simRouter) uptime() float64 { return r.now.Sub(r.boot).Seconds() }
 
 func (r *simRouter) State(ctx context.Context) (router.State, error) {
+	if err := ctx.Err(); err != nil { // like RCI: a done context fails the request
+		return router.State{}, fmt.Errorf("rci: %w", err)
+	}
 	z := zone
 	if r.zone != nil {
 		z = r.zone
@@ -121,6 +125,9 @@ func (r *simRouter) State(ctx context.Context) (router.State, error) {
 }
 
 func (r *simRouter) Exec(ctx context.Context, cmds []string) ([]router.ExecResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("rci: %w", err)
+	}
 	r.execs = append(r.execs, cmds)
 	out := make([]router.ExecResult, len(cmds))
 	for i, c := range cmds {

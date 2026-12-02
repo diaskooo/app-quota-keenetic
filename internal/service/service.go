@@ -280,9 +280,11 @@ func (s *Service) Cycle(ctx context.Context) error {
 }
 
 // Apply re-evaluates rules and enforces them without reading rrd history: used after manual actions,
-// so they take effect within seconds.
+// so they take effect within seconds. It is called with an HTTP request's context but does not stop when the
+// client goes away (a reloaded page): the action is already stored, and a cancelled request must not show up
+// as a poll error.
 func (s *Service) Apply(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cycleTimeout)
 	defer cancel()
 	rs, err := s.r.State(ctx)
 	now := s.now()
