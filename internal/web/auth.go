@@ -29,6 +29,9 @@ const (
 	maxFailures   = 5  // wrong passwords in a row from one client before its sign-in pauses
 	lockoutPeriod = 5 * time.Minute
 	maxClients    = 256 // failure counters kept; a home network has far fewer devices
+	// maxTotalFailures wrong passwords from all clients together within lockoutPeriod pause every sign-in:
+	// a device that keeps changing its address gets no more than this many guesses.
+	maxTotalFailures = 20
 )
 
 type session struct {
@@ -43,6 +46,9 @@ type sessions struct {
 	mu    sync.Mutex
 	m     map[string]session
 	fails map[string]*clientFails // by client address
+
+	recent      []time.Time // wrong passwords from all clients within lockoutPeriod, oldest first
+	globalUntil time.Time   // all sign-ins paused until then
 }
 
 // clientFails counts wrong passwords from one client address. Counting per client keeps a device on the home
@@ -121,14 +127,16 @@ func (s *sessions) drop(r *http.Request) {
 	}
 }
 
-// locked returns how long sign-in stays paused for the client after too many wrong passwords.
+// locked returns how long sign-in stays paused for the client after too many wrong passwords
+// (its own or, past maxTotalFailures, of all clients).
 func (s *sessions) locked(client string) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if f := s.fails[client]; f != nil {
-		return f.lockedUntil.Sub(s.now())
+	until := s.globalUntil
+	if f := s.fails[client]; f != nil && f.lockedUntil.After(until) {
+		until = f.lockedUntil
 	}
-	return 0
+	return until.Sub(s.now())
 }
 
 func (s *sessions) failed(client string) {
@@ -148,6 +156,16 @@ func (s *sessions) failed(client string) {
 	if f.n >= maxFailures {
 		f.n = 0
 		f.lockedUntil = now.Add(lockoutPeriod)
+	}
+
+	keep := 0
+	for keep < len(s.recent) && now.Sub(s.recent[keep]) >= lockoutPeriod {
+		keep++
+	}
+	s.recent = append(s.recent[keep:], now)
+	if len(s.recent) >= maxTotalFailures {
+		s.recent = s.recent[:0]
+		s.globalUntil = now.Add(lockoutPeriod)
 	}
 }
 

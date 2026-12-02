@@ -250,3 +250,42 @@ func TestFailureCountersAreBounded(t *testing.T) {
 		t.Error("lock of 192.168.1.50 was dropped to make room")
 	}
 }
+
+func TestLockoutOfAllAfterManyFailures(t *testing.T) {
+	clk := &clock{testNow()}
+	h := NewHandler(&fakeCtl{st: healthy()}, clk.now)
+	const parent = "192.168.1.20:6000"
+	// a device changing its address: under the per-client limit on each one
+	for i := range maxTotalFailures - 1 {
+		addr := "192.168.1." + strconv.Itoa(100+i/(maxFailures-1)) + ":1"
+		if rec := loginFrom(h, addr, "admin", "guess"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("miss %d: code = %d, want 401", i, rec.Code)
+		}
+	}
+	if rec := loginFrom(h, parent, "parent", "s3cret"); rec.Code != http.StatusOK {
+		t.Fatalf("below the total limit: code = %d, want 200", rec.Code)
+	}
+	loginFrom(h, "192.168.1.200:1", "admin", "guess")
+	for _, addr := range []string{"192.168.1.201:1", parent} {
+		if rec := loginFrom(h, addr, "parent", "s3cret"); rec.Code != http.StatusTooManyRequests {
+			t.Errorf("%s after %d misses in total: code = %d, want 429", addr, maxTotalFailures, rec.Code)
+		}
+	}
+	clk.t = clk.t.Add(lockoutPeriod)
+	if rec := loginFrom(h, parent, "parent", "s3cret"); rec.Code != http.StatusOK {
+		t.Errorf("after the pause: code = %d, want 200", rec.Code)
+	}
+}
+
+func TestTotalFailuresExpire(t *testing.T) {
+	clk := &clock{testNow()}
+	h := NewHandler(&fakeCtl{st: healthy()}, clk.now)
+	// typos spread over an evening never add up to the total limit
+	for i := range 3 * maxTotalFailures {
+		loginFrom(h, "192.168.1."+strconv.Itoa(100+i%10)+":1", "parent", "typo")
+		clk.t = clk.t.Add(lockoutPeriod / time.Duration(maxTotalFailures-2))
+	}
+	if rec := loginFrom(h, "192.168.1.20:6000", "parent", "s3cret"); rec.Code != http.StatusOK {
+		t.Errorf("code = %d, want 200", rec.Code)
+	}
+}
