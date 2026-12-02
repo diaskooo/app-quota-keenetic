@@ -215,6 +215,13 @@
         s.publish = b.on ? { keendns: name, on: true, url: 'https://appquota.' + name } : { keendns: name, on: false };
         return status();
       }
+      case 'rci-token': {
+        const t = typeof b.token === 'string' ? b.token.trim() : null;
+        if (t === null) return fail(400, 'ожидается {"token": "…"}');
+        if (t && !/^[A-Za-z0-9._~+/=-]{16,512}$/.test(t)) return fail(400, 'токен доступа не подходит: это не похоже на токен');
+        s.rci = { mode: 'token', token_id: (s.rci && s.rci.token_id || 2) + 1, own: !t, since: new Date().toISOString() };
+        return status();
+      }
       case 'uninstall': case 'update': case 'remove': return notHere();
     }
     return fail(404, 'нет такого метода API');

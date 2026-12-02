@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/diaskooo/app-quota-keenetic/internal/router"
 	"github.com/diaskooo/app-quota-keenetic/internal/service"
 	"github.com/diaskooo/app-quota-keenetic/internal/update"
 )
@@ -51,6 +53,11 @@ func TestSetupActions(t *testing.T) {
 		{"unpublish", "/api/publish", `{"on":false}`, nil, http.StatusOK, []string{"publish:false"}},
 		{"publish without KeenDNS", "/api/publish", `{"on":true}`, service.ErrNoKeenDNS, http.StatusConflict, []string{"publish:true"}},
 		{"publish bad body", "/api/publish", `{}`, nil, http.StatusBadRequest, nil},
+		{"issue rci token", "/api/rci-token", `{"token":""}`, nil, http.StatusOK, []string{"rci-token:"}},
+		{"set rci token", "/api/rci-token", `{"token":"abc"}`, nil, http.StatusOK, []string{"rci-token:abc"}},
+		{"rci token rejected", "/api/rci-token", `{"token":"abc"}`, fmt.Errorf("%w: роутер его не принял", router.ErrBadToken), http.StatusBadRequest, []string{"rci-token:abc"}},
+		{"rci token, router error", "/api/rci-token", `{"token":""}`, errors.New("ndmc: no such command"), http.StatusBadGateway, []string{"rci-token:"}},
+		{"rci token bad body", "/api/rci-token", `{}`, nil, http.StatusBadRequest, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

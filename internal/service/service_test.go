@@ -70,6 +70,14 @@ func (r *simRouter) SetProxy(ctx context.Context, name string, p *router.Proxy) 
 	return errors.New("simRouter: no proxies")
 }
 
+func (r *simRouter) Access() router.Access { return router.Access{Mode: router.AccessToken} }
+
+func (r *simRouter) SetAccessToken(ctx context.Context, token string) error {
+	return errors.New("simRouter: no tokens")
+}
+
+func (r *simRouter) RevokeAccessToken(ctx context.Context) error { return nil }
+
 func (r *simRouter) Hosts(ctx context.Context) ([]router.Host, error) { return r.hosts, nil }
 
 func (r *simRouter) Catalog(ctx context.Context) ([]router.CatalogItem, error) {

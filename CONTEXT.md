@@ -13,7 +13,7 @@
 | Прошивка | KeeneticOS 5.02.B.5.0-4 (5.2 Beta 5), канал `draft` |
 | ОЗУ | 128 МБ, занято ~90 МБ при включённом сборе статистики NTCE |
 | Entware | встроенная память `storage:` (UBIFS, ~55 МБ под `/opt`); на USB-накопителе с ext4 не проверялось |
-| Доступ | RCI изнутри роутера `http://127.0.0.1:79/rci/` без авторизации; SSH Entware — порт 222, CLI Keenetic — порт 22 |
+| Доступ | RCI изнутри роутера `http://127.0.0.1:79/rci/` с токеном доступа (`X-NDMA-TKN`; без авторизации — устаревший способ, см. [docs/research-rci-tokens.md](docs/research-rci-tokens.md)); SSH Entware — порт 222, CLI Keenetic — порт 22 |
 
 Сборка для aarch64 (Netcraze Hopper NC-3811: справка Netcraze предписывает Entware `aarch64-installer.tar.gz` из
 `bin.entware.net/aarch64-k3.10`) собирается из того же кода, но на роутере не проверялась. Близкий Keenetic Hopper KN-3811 —

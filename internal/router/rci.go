@@ -1,7 +1,6 @@
 package router
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,7 +11,8 @@ import (
 	"time"
 )
 
-// DefaultEndpoint is the RCI endpoint available without authentication from inside the router.
+// DefaultEndpoint is the RCI endpoint inside the router (with an access token, see Tokens; without one on
+// older firmware).
 const DefaultEndpoint = "http://127.0.0.1:79/rci/"
 
 // RCI talks to KeeneticOS through its JSON RCI API (batched POST requests).
@@ -20,6 +20,7 @@ type RCI struct {
 	Endpoint     string
 	AuthEndpoint string // login endpoint of the router's web interface; empty = DefaultAuthEndpoint
 	Client       *http.Client
+	Tokens       *Tokens // RCI access token; nil = requests without a token
 }
 
 // NewRCI returns a client for the given endpoint with a sane timeout.
@@ -31,26 +32,51 @@ func NewRCI(endpoint string) *RCI {
 }
 
 // stream sends a batch of commands and returns the response body for the caller to decode (and close).
+// With Tokens set, the request carries the access token; when the router refuses it (401/403), a token is
+// issued (or the obsolete access without a token is tried) and the request is sent once more.
 func (c *RCI) stream(ctx context.Context, cmds []any) (io.ReadCloser, error) {
 	body, err := json.Marshal(cmds)
 	if err != nil {
 		return nil, fmt.Errorf("rci: encode request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(body))
+	tok := c.Tokens.current(ctx, c)
+	resp, err := c.post(ctx, c.Client, c.Endpoint, body, tok.Value)
 	if err != nil {
-		return nil, fmt.Errorf("rci: new request: %w", err)
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.Client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("rci: %w", err)
+	if isAuthStatus(resp.StatusCode) && c.Tokens != nil {
+		drain(resp)
+		next, retry := c.Tokens.rejected(ctx, c, tok)
+		if !retry {
+			c.Tokens.setMode(AccessDenied, Token{})
+			return nil, &AuthError{Code: resp.StatusCode, WithToken: tok.Value != ""}
+		}
+		tok = next
+		if resp, err = c.post(ctx, c.Client, c.Endpoint, body, tok.Value); err != nil {
+			return nil, err
+		}
+	}
+	if isAuthStatus(resp.StatusCode) {
+		drain(resp)
+		c.Tokens.setMode(AccessDenied, Token{})
+		return nil, &AuthError{Code: resp.StatusCode, WithToken: tok.Value != ""}
 	}
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 		resp.Body.Close()
 		return nil, fmt.Errorf("rci: HTTP %d: %s", resp.StatusCode, raw)
 	}
+	if tok.Value != "" {
+		c.Tokens.setMode(AccessToken, tok)
+	} else {
+		c.Tokens.setMode(AccessLegacy, tok)
+	}
 	return resp.Body, nil
+}
+
+func drain(resp *http.Response) {
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
 }
 
 // do sends a batch of commands and returns the raw answer for each, in order.

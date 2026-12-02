@@ -57,6 +57,9 @@ function Get-FakeMac([string]$mac) {
 function Protect-Text([string]$json) {
   $json = $json -replace '"(password|psk|key|secret|token|passphrase)"\s*:\s*"[^"]*"', '"$1":"<redacted>"'
   $json = $json -replace 'ns3 [A-Za-z0-9+/=]+', 'ns3 <redacted>'
+  # RCI access tokens: the answer of "authentication token generate" and the token list
+  $json = $json -replace '"(truncated-value|fingerprint)"\s*:\s*"[^"]*"', '"$1":"<redacted>"'
+  $json = $json -replace '"value"\s*:\s*"[A-Za-z0-9._~+/=-]{16,}"', '"value":"<redacted>"'
   [regex]::Replace($json, $macRe, { param($mm) Get-FakeMac $mm.Value })
 }
 # Object-level pass (recursive, every fixture): any object that carries a `mac` gets the fixture name of its

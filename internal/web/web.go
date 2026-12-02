@@ -66,6 +66,9 @@ type Controller interface {
 	EnableNTCE(ctx context.Context) error
 	// SetPublish publishes the page on KeenDNS (the router's reverse proxy) or removes the publication.
 	SetPublish(ctx context.Context, on bool) error
+	// SetRCIToken keeps the owner's RCI access token after checking it on the router; "" issues a new one
+	// (router.ErrBadToken when the token is malformed or rejected).
+	SetRCIToken(ctx context.Context, token string) error
 }
 
 // NewHandler returns the HTTP API and the page. Every /api/ path except login and health needs a session.

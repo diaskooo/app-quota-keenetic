@@ -957,6 +957,7 @@ type Status struct {
 	QoS          []QoSStatus       `json:"qos"` // IntelliQoS schedule entries
 	LAN          LANStatus         `json:"lan"`
 	Publish      PublishStatus     `json:"publish"` // the page on KeenDNS
+	RCI          router.Access     `json:"rci"`     // how the router's RCI is reached (access token)
 }
 
 // LANStatus is the state of the page on the home-network address (config "lan_listen").
@@ -1085,5 +1086,6 @@ func (s *Service) Status() Status {
 	st.Pending = append([]string(nil), s.status.Pending...)
 	st.Events = append([]Event(nil), s.status.Events...)
 	st.QoS = append([]QoSStatus{}, s.status.QoS...)
+	st.RCI = s.r.Access()
 	return st
 }

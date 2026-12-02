@@ -1556,6 +1556,45 @@ function publishBlock() {
     'Страница на поддомене KeenDNS роутера, по HTTPS с сертификатом роутера. Вход — та же форма с паролем пользователя роутера.', body);
 }
 
+// rciAccessText: how the service reaches the router's RCI (status.rci), for the block and the diagnostics
+function rciAccessText(a) {
+  a = a || {};
+  if (a.mode === 'token') return a.own ? `по токену доступа appquota (id ${a.token_id})` : 'по токену доступа, заданному вручную';
+  if (a.mode === 'legacy') return 'без авторизации (устаревший способ)';
+  if (a.mode === 'denied') return 'НЕТ ДОСТУПА — роутер требует токен';
+  return 'ещё не было запросов';
+}
+
+// rciBlock: the RCI access token. Firmware 5.2 marks RCI without authentication obsolete; appquota issues its
+// own token (label appquota) through the router's CLI, or takes one the owner made in the router's web interface.
+function rciBlock() {
+  const a = S.status.rci || {};
+  const chip = a.mode === 'token' ? h('span', { class: 'chip status good' }, 'по токену')
+    : a.mode === 'legacy' ? h('span', { class: 'chip status warn' }, 'без авторизации')
+    : a.mode === 'denied' ? h('span', { class: 'chip status bad' }, 'нет доступа')
+    : h('span', { class: 'chip status' }, 'неизвестно');
+  const issue = () => action('/api/rci-token', { token: '' }, 'Токен доступа выпущен');
+  const input = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: ' ' });
+  const save = () => {
+    const v = input.value.trim();
+    if (!v) { toast('Вставьте токен', true); return; }
+    action('/api/rci-token', { token: v }, 'Токен доступа сохранён');
+  };
+  return settingsBlock('Доступ к роутеру',
+    'Сервис управляет роутером через его RCI API. Прошивки 5.2 и новее требуют для этого токен доступа: appquota выпускает свой '
+    + '(метка «appquota» в разделе «Пользователи и доступ» → «Токены доступа» веб-панели роутера) и удаляет его при удалении программы.',
+    h('div', { class: 'lan-state' }, chip, h('span', { class: 'muted' }, rciAccessText(a)),
+      h('button', { class: 'btn small' + (a.mode === 'token' ? '' : ' primary'), onclick: issue }, a.mode === 'token' ? 'Выпустить заново' : 'Выпустить токен')),
+    a.mode === 'legacy' ? h('p', { class: 'muted note' }, 'Прошивка помечает доступ без авторизации устаревшим и в следующих версиях его уберёт. '
+      + 'appquota перейдёт на токен сам, как только прошивка их поддержит.') : null,
+    a.error ? h('p', { class: 'muted note' }, 'Последняя ошибка: ' + a.error) : null,
+    h('details', {}, h('summary', { class: 'muted' }, 'Задать токен вручную'),
+      h('p', { class: 'muted note' }, 'Если токен не выпускается автоматически: создайте его в веб-панели роутера — «Пользователи и доступ» → «Токены доступа» → '
+        + '«Добавить токен» для пользователя admin, — и вставьте сюда. Токен проверяется запросом к роутеру и хранится только на роутере.'),
+      field('Токен доступа', input),
+      h('button', { class: 'btn small', onclick: save }, 'Сохранить токен')));
+}
+
 // waitRestart reloads the page once the service is back after an update (it stops, the supervisor starts the
 // new binary). Sessions live in memory: the sign-in form follows.
 function waitRestart() {
@@ -1685,6 +1724,7 @@ function viewSettings() {
       checkItem('Включать службу классификации трафика, если роутер её выключил', 'Не чаще раза в час.',
         { checked: f.rec, onchange: e => { f.rec = e.target.checked; syncSaveBar(); } })),
     lanBlock(f),
+    rciBlock(),
     publishBlock(),
     qosBlock(),
     updateBlock(),
@@ -1695,6 +1735,7 @@ function viewSettings() {
         ['Аптайм роутера', fmtUptime(st.router_uptime)], ['Часы', st.clock_synced ? 'синхронизированы' : 'НЕ синхронизированы'],
         ['Служба NTCE', !st.ntce.service_enabled ? 'ВЫКЛЮЧЕНА' : !st.ntce.stats_enabled ? 'работает, статистика ВЫКЛЮЧЕНА' : `работает, устройств в базе: ${st.ntce.database_hosts}`],
         ['Память сервиса', kb(dg.rss_kb)], ['Свободно на роутере', dg.mem_available_kb ? `${kb(dg.mem_available_kb)} из ${kb(dg.mem_total_kb)}` : null],
+        ['Доступ к роутеру', rciAccessText(st.rci)],
         ['Ошибка опроса', st.last_error], ['Ошибка блокировки', st.enforce_error],
       ]),
       (st.pending_commands || []).length ? [h('p', { class: 'block-desc' }, 'Команды, которые выполнились бы в режиме run:'), h('pre', {}, st.pending_commands.join('\n'))] : null),

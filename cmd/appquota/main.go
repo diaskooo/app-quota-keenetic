@@ -32,6 +32,9 @@ import (
 // version is set at build time via -ldflags "-X main.version=...".
 var version = "dev"
 
+// tokenFile is the RCI access token next to the config (mode 0600; see router.Tokens).
+const tokenFile = "rci-token"
+
 func main() {
 	// started as /opt/etc/init.d/S99appquota (a symlink to the binary): act as the init script
 	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == initName {
@@ -126,6 +129,15 @@ func serve(mode string, args []string, stderr io.Writer) int {
 	}
 	rt := router.NewRCI(*rci)
 	rt.AuthEndpoint = *authURL
+	rt.Tokens = &router.Tokens{
+		Path: filepath.Join(filepath.Dir(*cfgPath), tokenFile),
+		CLI:  router.NdmcCLI(router.DefaultNdmc),
+		Now:  time.Now,
+		Log:  logger.Printf,
+	}
+	prepCtx, prepCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	rt.PrepareAccess(prepCtx) // issue the RCI access token, if needed, before the first request
+	prepCancel()
 	useRouterZone(rt, logger)
 	var lan *web.LANServer // created below, after the handler that needs the service
 	svcMode := mode
@@ -162,6 +174,7 @@ func serve(mode string, args []string, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "appquota: uninstall failed: %v\n", err)
 			return 1
 		}
+		svc.RevokeRCIToken(ctx) // the last router call: the token is what the calls above went with
 		fmt.Fprintln(stderr, "appquota: профили aq_* удалены, собственные профили устройств не менялись")
 		return 0
 	}

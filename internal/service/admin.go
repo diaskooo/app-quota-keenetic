@@ -478,7 +478,7 @@ func (s *Service) History(days int) (History, error) {
 var ErrNoWebAccess = errors.New("у этого пользователя нет доступа к веб-интерфейсу роутера")
 
 // webAccessTag is the Keenetic user tag that grants the router's web interface.
-const webAccessTag = "http"
+const webAccessTag = router.WebAccessTag
 
 // Login checks a Keenetic user's password on the router (router.ErrBadCredentials when it is wrong) and that
 // the user has access to the router's web interface (ErrNoWebAccess). The service does not keep passwords;

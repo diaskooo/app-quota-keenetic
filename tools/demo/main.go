@@ -143,6 +143,7 @@ func newDemo() *demo {
 		Version: "demo", Mode: service.ModeRun, StartedAt: d.start, ClockSynced: true, Uptime: 93600,
 		NTCE: router.NTCEHealth{ServiceEnabled: true, StatsEnabled: true, DatabaseHosts: 5}, LAN: demoLAN(store.LANAuto),
 		Publish: service.PublishStatus{KeenDNS: demoKeenDNS},
+		RCI:     router.Access{Mode: router.AccessToken, TokenID: 2, Own: true, Since: d.start, IssuedAt: d.start},
 		Events: []service.Event{
 			{At: now.Add(-3 * time.Hour), Text: "Игры: лимит исчерпан, доступ закрыт."},
 			{At: now.Add(-95 * time.Minute), Text: "TikTok: добавлено 15 мин."},
@@ -281,6 +282,17 @@ func (d *demo) SetPublish(_ context.Context, on bool) error {
 	if on {
 		d.status.Publish.URL = "https://appquota." + demoKeenDNS
 	}
+	return nil
+}
+
+// SetRCIToken: the demo pretends the router accepted the token.
+func (d *demo) SetRCIToken(_ context.Context, token string) error {
+	if token != "" && !router.ValidToken(token) {
+		return fmt.Errorf("%w: это не похоже на токен", router.ErrBadToken)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.status.RCI = router.Access{Mode: router.AccessToken, TokenID: 3, Own: token == "", Since: time.Now()}
 	return nil
 }
 

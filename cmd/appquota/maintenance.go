@@ -98,6 +98,7 @@ func (m *maintenance) Remove(ctx context.Context) error {
 			return err
 		}
 	}
+	m.svc.RevokeRCIToken(ctx) // the last router call
 	m.log.Printf("удаление из веб-интерфейса: профили сняты, файлы будут удалены после остановки")
 	m.exit.set(exitRemoved)
 	return nil
