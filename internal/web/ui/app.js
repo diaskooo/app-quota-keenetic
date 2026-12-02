@@ -1811,7 +1811,13 @@ document.getElementById('login-eye').addEventListener('click', e => {
 });
 
 async function logout() {
-  try { await api('POST', '/api/logout', {}); } catch (e) { /* the session is gone either way */ }
+  try {
+    await api('POST', '/api/logout', {});
+  } catch (e) {
+    // 401: the session has already ended. Without an answer the session and its cookie are still valid: the page
+    // must not look signed out on a shared device
+    if (e.status !== 401) { toast('Выход не выполнен: ' + e.message + ' — повторите', true); return; }
+  }
   S.login = '';
   showLogin();
 }

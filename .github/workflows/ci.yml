@@ -23,6 +23,13 @@ jobs:
         run: pwsh ./build.ps1 vet
       - name: go test -race
         run: pwsh ./build.ps1 test
+      # known vulnerabilities reachable from the shipped binary (standard library of this Go, x/crypto), both targets
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          for arch in mipsle arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch "$(go env GOPATH)/bin/govulncheck" ./cmd/appquota
+          done
       - name: Router builds (mipsel, aarch64) + archives
         run: pwsh ./build.ps1 package
       - uses: actions/upload-artifact@v4

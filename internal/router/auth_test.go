@@ -92,6 +92,7 @@ type ndw4Server struct {
 	legacy          string // password accepted only by ndw2 ("" = ndw2 accepts nothing)
 	iter, memcost   uint32
 	phase3          int    // signature-proof requests received
+	proofStatus     int    // answer to the proof instead of 401 with the signature (0 = as the router does)
 	lastN1          string // client nonce of phase 1
 }
 
@@ -124,6 +125,8 @@ func (s *ndw4Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			",nonce2=" + n2 + ",salt2=" + saltB + ";login3=" + req["login"] + ",nonce3=" + n2
 	}
 	switch {
+	case req["proof"] != "" && s.proofStatus != 0:
+		w.WriteHeader(s.proofStatus)
 	case req["proof"] != "":
 		key := argon2.IDKey([]byte(s.password), salt, s.iter, s.memcost, 1, 64) // only after phase 1 was accepted
 		ck, sk := hmacSHA3(key, ndw4ClientKey), hmacSHA3(key, ndw4ServerKey)
@@ -162,18 +165,22 @@ func TestAuthenticateNDW4(t *testing.T) {
 		name, password string
 		legacy         string
 		memcost        uint32
+		proofStatus    int
 		want           error
 		wantPhase3     int
 		wantOther      bool // an error other than bad credentials
 	}{
-		{"valid", "s3cret", "", 8, nil, 1, false},
-		{"wrong password stops before phase 3", "nope", "", 8, ErrBadCredentials, 0, false},
-		{"old-firmware password falls back to ndw2", "old-pass", "old-pass", 8, nil, 0, false},
-		{"huge Argon2 memory is refused", "s3cret", "", 1 << 20, nil, 0, true},
+		{"valid", "s3cret", "", 8, 0, nil, 1, false},
+		{"wrong password stops before phase 3", "nope", "", 8, 0, ErrBadCredentials, 0, false},
+		{"old-firmware password falls back to ndw2", "old-pass", "old-pass", 8, 0, nil, 0, false},
+		{"huge Argon2 memory is refused", "s3cret", "", 1 << 20, 0, nil, 0, true},
+		// no signature checked: 200 to the proof is not a login, whatever the password
+		{"200 to the proof is refused", "nope", "", 8, http.StatusOK, nil, 0, true},
+		{"403 to the proof", "nope", "", 8, http.StatusForbidden, ErrBadCredentials, 0, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &ndw4Server{login: "parent", password: "s3cret", legacy: tt.legacy, iter: 2, memcost: tt.memcost}
+			s := &ndw4Server{login: "parent", password: "s3cret", legacy: tt.legacy, iter: 2, memcost: tt.memcost, proofStatus: tt.proofStatus}
 			srv := httptest.NewServer(s)
 			defer srv.Close()
 			c := NewRCI(srv.URL + "/rci/")

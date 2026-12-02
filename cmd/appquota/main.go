@@ -124,6 +124,9 @@ func serve(mode string, args []string, stderr io.Writer) int {
 		} else if created {
 			logger.Printf("создана пустая конфигурация %s (режим наблюдения)", *cfgPath)
 		}
+		if bin, err := os.Executable(); err == nil {
+			reenableAfterUnpack(filepath.Dir(filepath.Dir(bin)), *stateDir, logger) // /opt/sbin/appquota -> /opt
+		}
 	}
 	cfg, err := store.LoadConfig(*cfgPath)
 	if err != nil {
@@ -172,12 +175,17 @@ func serve(mode string, args []string, stderr io.Writer) int {
 		// run with the daemon stopped (uninstall.sh does that), otherwise it may re-apply profiles
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
+		was := svc.Uninstalled()
 		if err := svc.Uninstall(ctx); err != nil {
 			logger.Printf("удаление: %v", err)
 			fmt.Fprintf(stderr, "appquota: uninstall failed: %v\n", err)
 			return 1
 		}
-		svc.RevokeRCIToken(ctx) // the last router call: the token is what the calls above went with
+		// the last router call: the token is what the calls above went with
+		if err := svc.RevokeRCIToken(ctx); err != nil {
+			fmt.Fprintf(stderr, "appquota: uninstall failed: %v\n", unfinishedRemoval(svc, was, err))
+			return 1
+		}
 		fmt.Fprintln(stderr, "appquota: профили aq_* удалены, собственные профили устройств не менялись")
 		return 0
 	}

@@ -44,6 +44,9 @@ func (e *exitCode) get() int {
 
 // maintenance updates and removes appquota from the page (web.Maintainer).
 type maintenance struct {
+	// busy is held during an update or a removal, and kept after one succeeded (the process is going away): two of
+	// them at the same time would replace the binary under each other or remove it while it is being replaced
+	busy   sync.Mutex
 	svc    *service.Service
 	exit   *exitCode
 	up     *update.Updater
@@ -76,8 +79,15 @@ func (m *maintenance) CheckUpdate(ctx context.Context) (update.Release, error) {
 	return m.up.Latest(ctx)
 }
 
+// errBusy: another update or removal is running, or one has finished and the service is restarting.
+var errBusy = errors.New("уже идёт обновление или удаление appquota — дождитесь его окончания и обновите страницу")
+
 func (m *maintenance) Update(ctx context.Context, tag string) error {
+	if !m.busy.TryLock() {
+		return errBusy
+	}
 	if err := m.up.Install(ctx, tag); err != nil {
+		m.busy.Unlock()
 		m.log.Printf("обновление до %s: %v", tag, err)
 		return err
 	}
@@ -90,18 +100,40 @@ func (m *maintenance) Remove(ctx context.Context) error {
 	if !m.System().CanRemove {
 		return errors.New("appquota установлен пакетом opkg: удалите его командой opkg remove appquota в SSH Entware")
 	}
+	if !m.busy.TryLock() {
+		return errBusy
+	}
+	was := m.svc.Uninstalled()
 	if err := m.svc.Uninstall(ctx); err != nil {
+		m.busy.Unlock()
 		return err
 	}
+	err := error(nil)
 	if m.svc.Status().Publish.On {
-		if err := m.svc.SetPublish(ctx, false); err != nil {
-			return err
-		}
+		err = m.svc.SetPublish(ctx, false)
 	}
-	m.svc.RevokeRCIToken(ctx) // the last router call
+	if err == nil {
+		err = m.svc.RevokeRCIToken(ctx) // the last router call
+	}
+	if err != nil {
+		m.busy.Unlock()
+		return unfinishedRemoval(m.svc, was, err)
+	}
 	m.log.Printf("удаление из веб-интерфейса: профили сняты, файлы будут удалены после остановки")
 	m.exit.set(exitRemoved)
 	return nil
+}
+
+// unfinishedRemoval handles a removal that failed after Uninstall: the files stay, so the mark "switched off" goes
+// back to what it was (a service switched off on the page before stays off) — otherwise the service started again
+// ("S99appquota start", as prerm suggests) or still running would not enforce. A retry repeats every step.
+func unfinishedRemoval(svc *service.Service, was bool, err error) error {
+	if !was {
+		if cerr := svc.CancelUninstall(); cerr != nil {
+			return errors.Join(err, cerr)
+		}
+	}
+	return err
 }
 
 // controller is the service with the maintenance actions, as the web handler wants it.
@@ -243,21 +275,55 @@ func reenable(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: appquota reenable [-state-dir dir]")
 		return 2
 	}
-	path := filepath.Join(*stateDir, "state.json")
-	st, err := store.LoadState(path)
-	if err == nil && !st.Uninstalled {
-		return 0
-	}
-	if err == nil {
-		st.Uninstalled = false
-		err = store.SaveState(path, st)
-	}
+	changed, err := clearUninstalled(*stateDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "appquota: состояние: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, "appquota: сервис был отключён в веб-интерфейсе — после переустановки он снова включён")
+	if changed {
+		fmt.Fprintln(stdout, reenabledMsg)
+	}
 	return 0
+}
+
+const reenabledMsg = "appquota: сервис был отключён в веб-интерфейсе — после переустановки он снова включён"
+
+// clearUninstalled removes the mark "switched off" from the state in stateDir; changed tells it was there.
+func clearUninstalled(stateDir string) (changed bool, err error) {
+	path := filepath.Join(stateDir, "state.json")
+	st, err := store.LoadState(path)
+	if err != nil || !st.Uninstalled {
+		return false, err
+	}
+	st.Uninstalled = false
+	if err := store.SaveState(path, st); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// reenableMarker is put by the /opt archive (installation from the router's web panel: no Entware, so no install
+// script runs). Its presence at start means the archive was just unpacked — a reinstallation, which enforces again
+// as install.sh makes it (reenable). The service deletes it.
+const reenableMarker = "share/appquota/reenable"
+
+// reenableAfterUnpack runs reenable when the /opt archive has just been unpacked under root.
+func reenableAfterUnpack(root, stateDir string, logger *log.Logger) {
+	marker := filepath.Join(root, filepath.FromSlash(reenableMarker))
+	if _, err := os.Stat(marker); err != nil {
+		return
+	}
+	changed, err := clearUninstalled(stateDir)
+	if err != nil {
+		logger.Printf("переустановка: %v", err)
+		return // the marker stays: the next start tries again
+	}
+	if changed {
+		logger.Print(reenabledMsg)
+	}
+	if err := os.Remove(marker); err != nil {
+		logger.Printf("переустановка: %v", err)
+	}
 }
 
 func or(v, def string) string {

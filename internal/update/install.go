@@ -41,6 +41,10 @@ func (l Layout) files() []string {
 	} {
 		out = append(out, filepath.Join(l.Root, filepath.FromSlash(p)))
 	}
+	// downloads of updates interrupted by a stop (Updater.Install: appquota.new-<random>)
+	if tmp, err := filepath.Glob(filepath.Join(l.Root, "sbin", "appquota.new-*")); err == nil {
+		out = append(out, tmp...)
+	}
 	if l.Log != "" {
 		out = append(out, l.Log, l.Log+".1")
 	}

@@ -322,13 +322,45 @@ func TestIngestSkipsTrafficWhileBlocked(t *testing.T) {
 	}
 }
 
-func TestUnblockedShareOfCoarseBucket(t *testing.T) {
-	blocked := func(m Minute) bool { return m >= 100 && m < 102 } // 2 of the 3 minutes ending at 102
-	if got := unblockedShare(3_000, 102, 3, blocked); got != 1_000 {
-		t.Errorf("share = %d, want 1000", got)
+func TestSpreadBytesOfCoarseBucket(t *testing.T) {
+	tests := []struct {
+		name    string
+		bytes   int64
+		blocked func(Minute) bool
+		want    int64
+	}{
+		{"no blocks", 3_000, nil, 3_000},
+		{"2 of 3 minutes blocked", 3_000, func(m Minute) bool { return m >= 100 && m < 102 }, 1_000},
+		{"all blocked", 3_000, func(Minute) bool { return true }, 0},
+		{"remainder kept", 3_001, nil, 3_001},
 	}
-	if got := unblockedShare(3_000, 102, 3, nil); got != 3_000 {
-		t.Errorf("no blocks: %d", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := NewLedger()
+			l.spreadBytes("r", mac1, 102, 3, tt.bytes, tt.blocked) // minutes 100..102
+			if got := l.UsedBytes("r", 0, 1_000_000); got != tt.want {
+				t.Errorf("bytes = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// A 24-minute bucket (detail 3) across midnight: each day gets the share of its minutes, the next day's quota is
+// not charged with the traffic of the evening before.
+func TestIngestCoarseBucketAcrossMidnight(t *testing.T) {
+	host := router.Target{Kind: router.KindHost}
+	// the bucket's minutes (stamped as in Ingest: the last one is its end) are 6 of the new day and 18 of the day
+	// before
+	midnight := (boot/86400 + 1) * 86400
+	end := float64(midnight-boot) + 5*60
+	s := router.Series{Query: router.Query{MAC: mac1, Target: host, Detail: 3},
+		Points: []router.Point{{Uptime: end, Bytes: 24_000_000}}}
+	l := NewLedger()
+	l.Ingest(Input{Rule: "all", MAC: mac1, Threshold: thr, Detail: 3, Series: []router.Series{s},
+		UptimeNow: end + 1440, NowEpoch: boot + int64(end) + 1440})
+	day := Minute(midnight / 60)
+	if before, after := l.UsedBytes("all", day-1440, day), l.UsedBytes("all", day, day+1440); before != 18_000_000 || after != 6_000_000 {
+		t.Errorf("before midnight %d, after %d, want 18000000 and 6000000", before, after)
 	}
 }
 

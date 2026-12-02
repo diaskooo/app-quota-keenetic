@@ -423,3 +423,60 @@ func TestNTCEAutorecoverAtMostHourly(t *testing.T) {
 		t.Error("no warning while NTCE is off")
 	}
 }
+
+// The router removed the profiles but refused to save its configuration: the removal is not reported done until a
+// retry (by the same or a new process) saves it, or a reboot would bring the blocks back.
+func TestUninstallRetriesUnsavedRemoval(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same process", true: "new process"}[restart], func(t *testing.T) {
+			h := newHarnessMode(t, ModeRun, tue.Add(9*time.Hour+55*time.Minute), limitConfig(t, 10, tablet),
+				map[string]func(time.Time) bool{tablet: between(tue, [2]string{"10:00", "11:00"})})
+			h.runUntil(t, tue.Add(10*time.Hour+20*time.Minute), 5*time.Minute)
+			if !h.r.blocks(tablet) {
+				t.Fatal("precondition: blocked")
+			}
+			h.r.failExec["system configuration save"] = true
+			if err := h.svc.Uninstall(context.Background()); err == nil {
+				t.Fatal("uninstall reported success although the configuration was not saved")
+			}
+			if hasManaged(h.r.filter) {
+				t.Fatal("precondition: the profiles are gone from the running configuration")
+			}
+			delete(h.r.failExec, "system configuration save")
+			if restart {
+				h.svc = h.newService(t, limitConfig(t, 10, tablet), ModeRun)
+			}
+			saves := h.r.saves
+			if err := h.svc.Uninstall(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if h.r.saves != saves+1 {
+				t.Errorf("configuration saves on retry = %d, want 1", h.r.saves-saves)
+			}
+			if !h.svc.st.Uninstalled {
+				t.Error("not marked uninstalled")
+			}
+		})
+	}
+}
+
+// A configuration save the router refused is retried by the next cycle, even with nothing else to send.
+func TestFailedConfigurationSaveIsRetried(t *testing.T) {
+	h := newHarnessMode(t, ModeRun, tue.Add(9*time.Hour+55*time.Minute), limitConfig(t, 10, tablet),
+		map[string]func(time.Time) bool{tablet: between(tue, [2]string{"10:00", "11:00"})})
+	h.r.failExec["system configuration save"] = true
+	h.runUntil(t, tue.Add(10*time.Hour+20*time.Minute), 5*time.Minute)
+	if !h.r.blocks(tablet) || h.svc.Status().EnforceError == "" {
+		t.Fatalf("precondition: blocked=%v error=%q", h.r.blocks(tablet), h.svc.Status().EnforceError)
+	}
+	delete(h.r.failExec, "system configuration save")
+	saves := h.r.saves
+	h.step(t, 5*time.Minute)
+	if h.r.saves != saves+1 || h.svc.Status().EnforceError != "" {
+		t.Errorf("saves = %d, error = %q", h.r.saves-saves, h.svc.Status().EnforceError)
+	}
+	h.step(t, 5*time.Minute)
+	if h.r.saves != saves+1 {
+		t.Errorf("saved again with nothing to save: %d", h.r.saves-saves)
+	}
+}

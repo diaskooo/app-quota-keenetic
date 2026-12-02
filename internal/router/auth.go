@@ -291,8 +291,14 @@ func (a *authClient) ndw4(ctx context.Context, path, login, password string) err
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode != http.StatusUnauthorized {
-		return finalStatus(resp.StatusCode)
+	// the server's signature comes with 401; any other answer is no login: success is only the answer to phase 3,
+	// after the signature proved that the server knows this password
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+	case http.StatusForbidden:
+		return ErrBadCredentials
+	default:
+		return fmt.Errorf("auth: ndw4, шаг 2: роутер ответил HTTP %d", resp.StatusCode)
 	}
 	var p2 struct {
 		Signature string `json:"signature"`

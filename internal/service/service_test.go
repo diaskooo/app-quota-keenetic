@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/diaskooo/app-quota-keenetic/internal/router"
 	"github.com/diaskooo/app-quota-keenetic/internal/store"
+	"github.com/diaskooo/app-quota-keenetic/internal/usage"
 )
 
 var zone = time.FixedZone("Asia/Almaty", 5*3600)
@@ -511,5 +513,68 @@ func TestRunRetriesSoonAfterRouterBoot(t *testing.T) {
 	}
 	if st := svc.Status(); !st.ClockSynced || st.LastError != "" {
 		t.Errorf("after recovery: synced=%v error=%q", st.ClockSynced, st.LastError)
+	}
+}
+
+// The history file cannot be written at midnight: the closed day is not lost, the next cycles write it.
+func TestClosedDayWrittenAfterFailedHistoryWrite(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, zone)
+	next := day.AddDate(0, 0, 1)
+	watch := between(day, [2]string{"23:00", "23:30"})
+	h := newHarness(t, day.Add(22*time.Hour+50*time.Minute), testConfig(t, tablet), map[string]func(time.Time) bool{tablet: watch})
+	if err := os.Mkdir(h.paths.History, 0o755); err != nil { // history.json cannot be replaced
+		t.Fatal(err)
+	}
+	h.runUntil(t, next.Add(10*time.Minute), 5*time.Minute)
+	if err := os.Remove(h.paths.History); err != nil {
+		t.Fatal(err)
+	}
+	h.runUntil(t, next.Add(20*time.Minute), 5*time.Minute)
+	hist, err := store.LoadHistory(h.paths.History)
+	if err != nil || len(hist) != 1 || hist[0].Date != "2026-12-01" || hist[0].Rules["youtube"].Minutes != 30 {
+		t.Errorf("history = %+v, err = %v; want the record for 2026-12-01 with 30 minutes", hist, err)
+	}
+}
+
+// rrd buckets of the closed day that arrive after midnight update its history record.
+func TestLateBucketsUpdateClosedDay(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, zone)
+	next := day.AddDate(0, 0, 1)
+	h := newHarness(t, day.Add(22*time.Hour+50*time.Minute), testConfig(t, tablet),
+		map[string]func(time.Time) bool{tablet: between(day, [2]string{"23:00", "23:30"})})
+	h.runUntil(t, next.Add(10*time.Minute), 5*time.Minute)
+	// a bucket of 23:50 of a device without a watermark yet (everything is new for it) comes only now
+	const other = "02:00:00:00:0a:02"
+	late := day.Add(23*time.Hour + 50*time.Minute)
+	h.svc.mu.Lock()
+	h.svc.st.Ledger.Ingest(usage.Input{Rule: "youtube", MAC: other, Threshold: h.svc.cfg.Threshold(h.svc.cfg.Rules[0]),
+		Detail: 1, UptimeNow: h.now.Sub(h.r.boot).Seconds(), NowEpoch: h.now.Unix(),
+		Series: []router.Series{{Points: []router.Point{{Uptime: late.Sub(h.r.boot).Seconds(), Bytes: 3_000_000}}}}})
+	h.svc.mu.Unlock()
+	h.step(t, 5*time.Minute)
+	hist, err := store.LoadHistory(h.paths.History)
+	if err != nil || len(hist) != 1 || hist[0].Rules["youtube"].Minutes != 31 || hist[0].Rules["youtube"].Hosts[other] != 1 {
+		t.Errorf("history = %+v, err = %v; want 2026-12-01 updated to 31 minutes", hist, err)
+	}
+}
+
+// A restart during the day after a close does not write the closed day's record again (flash budget).
+func TestRestartDoesNotRewriteClosedDay(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, zone)
+	next := day.AddDate(0, 0, 1)
+	cfg := testConfig(t, tablet)
+	h := newHarness(t, day.Add(22*time.Hour+50*time.Minute), cfg, map[string]func(time.Time) bool{tablet: between(day, [2]string{"23:00", "23:30"})})
+	h.runUntil(t, next.Add(10*time.Minute), 5*time.Minute)
+	if err := h.svc.Save(); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(h.paths.History, old, old); err != nil {
+		t.Fatal(err)
+	}
+	h.svc = h.newService(t, cfg, ModeDryRun)
+	h.runUntil(t, next.Add(30*time.Minute), 5*time.Minute)
+	if fi, err := os.Stat(h.paths.History); err != nil || !fi.ModTime().Equal(old) {
+		t.Errorf("history.json written again after the restart: %v %v", fi.ModTime(), err)
 	}
 }

@@ -3,7 +3,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -67,7 +69,12 @@ type Service struct {
 	zone     *time.Location
 	lastSave time.Time
 	dirty    bool
-	backDate string // a date earlier than st.Day already reported in the log (clock or zone went back)
+	// the router holds commands of appquota that are not in its saved configuration yet (the save failed, or a
+	// removal must end with one): the save is retried even when there is nothing else to send
+	configUnsaved bool
+	backDate      string           // a date earlier than st.Day already reported in the log (clock or zone went back)
+	archived      *store.DayRecord // the history record of st.Closed as written (nil = not known yet in this run)
+	archiveErr    string           // the last failure to write it, logged once
 
 	wake chan struct{}
 	cat  catalogCache
@@ -258,6 +265,9 @@ func (s *Service) Cycle(ctx context.Context) error {
 	s.dirty = true
 
 	dayChanged := s.rolloverLocked(now)
+	if !dayChanged {
+		s.archiveLocked()
+	}
 	s.updateFastPollLocked(now)
 	s.enforceLocked(ctx, now, rs)
 	s.updateStatusLocked(now)
@@ -456,14 +466,12 @@ func (s *Service) rolloverLocked(now time.Time) bool {
 		s.st.Day = date
 		return true
 	}
-	prevDate, ps, pe := usage.Day(prev, s.zone)
-	rec := store.DayRecord{Date: prevDate, Rules: map[string]store.RuleDay{}}
-	for _, r := range s.cfg.Rules {
-		rec.Rules[r.ID] = s.ruleDayLocked(r.ID, ps, pe)
-	}
-	if err := store.AppendHistory(s.paths.History, rec, HistoryDays); err != nil {
-		s.log.Printf("история за %s не записана: %v", prevDate, err)
-	}
+	prevDate, ps, _ := usage.Day(prev, s.zone)
+	// the day closed before: last update of its record while its minutes are still in the ledger
+	s.archiveLocked()
+	s.st.Closed, s.archived, s.archiveErr = prevDate, nil, ""
+	s.log.Printf("новые сутки %s", date)
+	s.archiveLocked()
 	// keep the previous day's minutes one more day (late buckets around midnight), drop older
 	s.st.Ledger.Prune(ps)
 	for rule, ivs := range s.st.Blocks {
@@ -477,8 +485,61 @@ func (s *Service) rolloverLocked(now time.Time) bool {
 	}
 	s.st.PruneJournal(now.Unix())
 	s.st.Day = date
-	s.log.Printf("новые сутки %s; итог за %s записан в историю", date, prevDate)
 	return true
+}
+
+// sameRecord compares day records as history.json holds them (empty maps are left out there).
+func sameRecord(a, b store.DayRecord) bool {
+	ja, err1 := json.Marshal(a)
+	jb, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(ja, jb)
+}
+
+// archiveLocked writes the history record of the last closed day (st.Closed) when it differs from what this
+// process last wrote: the first write at the day's close, a retry after a failed write, an update after late rrd
+// buckets of that day. A failure is logged once and retried by the next cycles.
+func (s *Service) archiveLocked() {
+	if s.st.Closed == "" {
+		return
+	}
+	day, err := time.ParseInLocation("2006-01-02", s.st.Closed, s.zone)
+	if err != nil {
+		s.log.Printf("некорректная дата закрытых суток %q: %v", s.st.Closed, err)
+		s.st.Closed = ""
+		return
+	}
+	date, ds, de := usage.Day(day, s.zone)
+	rec := store.DayRecord{Date: date, Rules: map[string]store.RuleDay{}}
+	for _, r := range s.cfg.Rules {
+		rec.Rules[r.ID] = s.ruleDayLocked(r.ID, ds, de)
+	}
+	if s.archived == nil {
+		// after a restart: the record already in history.json, so that a start does not write the flash again
+		if h, err := store.LoadHistory(s.paths.History); err == nil {
+			for i := range h {
+				if h[i].Date == date {
+					s.archived = &h[i]
+				}
+			}
+		}
+	}
+	if s.archived != nil && sameRecord(*s.archived, rec) {
+		return
+	}
+	if err := store.AppendHistory(s.paths.History, rec, HistoryDays); err != nil {
+		if msg := err.Error(); msg != s.archiveErr {
+			s.archiveErr = msg
+			s.log.Printf("история за %s не записана (повтор при следующем опросе): %v", date, err)
+		}
+		return
+	}
+	switch {
+	case s.archived == nil:
+		s.log.Printf("итог за %s записан в историю", date)
+	default:
+		s.log.Printf("итог за %s обновлён: поздние данные роутера", date)
+	}
+	s.archived, s.archiveErr = &rec, ""
 }
 
 func (s *Service) blockedAtLocked(rule string, m usage.Minute) bool {
@@ -735,10 +796,13 @@ func (s *Service) applyLocked(ctx context.Context, ch changes) applied {
 			preQoS = pendingQoS(s.st.QoS, ch.qosLease)
 		}
 		if !maps.Equal(preShapes, s.st.Shapes) || !preQoS.Equal(s.st.QoS) {
+			oldShapes, oldQoS := s.st.Shapes, s.st.QoS
 			s.st.Shapes, s.st.QoS = preShapes, preQoS
 			s.dirty = true
 			if err := s.saveLocked(); err != nil {
-				// without a saved lease a setting changed now could later be taken for the owner's own
+				// without a saved lease a setting changed now could later be taken for the owner's own; the leases
+				// in memory go back too, or the next cycle would take them for saved and send the commands
+				s.st.Shapes, s.st.QoS = oldShapes, oldQoS
 				problems = append(problems, fmt.Sprintf("лимиты скорости и приоритеты не изменены: состояние не сохранено: %v", err))
 				ch.shapes, ch.qos = nil, nil
 				ok.shapes, ok.qos = false, false
@@ -773,11 +837,8 @@ func (s *Service) applyLocked(ctx context.Context, ch changes) applied {
 				}
 			}
 			var saveErr error
-			if slices.ContainsFunc(res, func(r router.ExecResult) bool { return r.Err == nil }) {
-				sres, err := s.r.Exec(ctx, []string{"system configuration save"})
-				if saveErr = err; err == nil {
-					saveErr = firstExecError(sres)
-				}
+			if s.configUnsaved || slices.ContainsFunc(res, func(r router.ExecResult) bool { return r.Err == nil }) {
+				saveErr = s.saveConfigLocked(ctx)
 			}
 			var partOK [3]bool
 			from := 0
@@ -805,6 +866,11 @@ func (s *Service) applyLocked(ctx context.Context, ch changes) applied {
 				s.log.Printf("настройки роутера обновлены: %d команд", len(all))
 			}
 		}
+	} else if s.configUnsaved {
+		if err := s.saveConfigLocked(ctx); err != nil {
+			problems = append(problems, err.Error())
+			ok.profiles, ok.shapes, ok.qos = false, false, false
+		}
 	}
 	if settled {
 		// A pending lease left on disk would make the next start take the owner's later edit for appquota's
@@ -818,6 +884,17 @@ func (s *Service) applyLocked(ctx context.Context, ch changes) applied {
 		s.log.Print(s.status.EnforceError)
 	}
 	return ok
+}
+
+// saveConfigLocked writes the router's running configuration to its flash. A failure is remembered: the save is
+// retried by the next cycles even when they have no commands to send.
+func (s *Service) saveConfigLocked(ctx context.Context) error {
+	res, err := s.r.Exec(ctx, []string{"system configuration save"})
+	if err == nil {
+		err = firstExecError(res)
+	}
+	s.configUnsaved = err != nil
+	return err
 }
 
 // pendingShapes are the speed limit leases to save before commands: leases of the touched hosts are marked
@@ -973,6 +1050,12 @@ func (s *Service) Uninstall(ctx context.Context) error {
 	ch.shapes, ch.shapeLeases = enforce.PlanShapes(rs.Shapes, nil, s.st.Shapes)
 	ch.qos, ch.qosLease = enforce.PlanQoS(rs.QoS, nil, s.st.QoS)
 	s.status.EnforceError = ""
+	if !s.st.Uninstalled {
+		// the removal ends with a saved configuration even when there is nothing to remove: an earlier attempt
+		// (maybe of another process) may have removed the profiles but not saved them, and a reboot would bring
+		// the blocks back
+		s.configUnsaved = true
+	}
 	if ok := s.applyLocked(ctx, ch); !ok.profiles || !ok.shapes || !ok.qos {
 		return fmt.Errorf("удаление профилей, лимитов скорости и приоритетов: %s", s.status.EnforceError)
 	}

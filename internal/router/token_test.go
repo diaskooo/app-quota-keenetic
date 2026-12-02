@@ -37,6 +37,7 @@ type tokenRouter struct {
 	session string   // cookie value of a logged-in web-interface session
 	broken  bool     // tokens issued from now on are refused (the beta defect seen by awg-manager)
 	tags    []string // tags of user admin in running-config
+	down    bool     // loopback RCI does not answer (503)
 }
 
 type tokenInfo struct{ value, label, user string }
@@ -135,9 +136,12 @@ func (tr *tokenRouter) handler(t *testing.T) http.Handler {
 		tok := r.Header.Get(TokenHeader)
 		tr.mu.Lock()
 		tr.seen = append(tr.seen, tok)
-		legacy := tr.legacy
+		legacy, down := tr.legacy, tr.down
 		tr.mu.Unlock()
 		switch {
+		case down:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
 		case tok != "" && !tr.known(tok):
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -496,6 +500,59 @@ func TestSetAccessToken(t *testing.T) {
 			t.Errorf("previous token %d not deleted", first.ID)
 		}
 	})
+	t.Run("own token entered again", func(t *testing.T) {
+		tr := newTokenRouter(false)
+		tc, _ := newTokenClient(t, tr, true)
+		if err := tc.query(t); err != nil {
+			t.Fatal(err)
+		}
+		own := readTokenFile(t, tc.tk.Path)
+		if err := tc.c.SetAccessToken(ctx, tokC); err == nil { // a wrong one first: its error is shown
+			t.Fatal("a token unknown to the router was accepted")
+		}
+		if err := tc.c.SetAccessToken(ctx, own.Value); err != nil {
+			t.Fatal(err)
+		}
+		if e := tc.c.Access().Error; e != "" {
+			t.Errorf("error still shown: %q", e)
+		}
+		if _, ok := tr.labels()[own.ID]; !ok {
+			t.Fatalf("the token in use was deleted on the router")
+		}
+		if tok := readTokenFile(t, tc.tk.Path); tok != own {
+			t.Errorf("saved = %+v, want %+v unchanged", tok, own)
+		}
+		if err := tc.query(t); err != nil {
+			t.Errorf("request after entering it again: %v", err)
+		}
+	})
+	t.Run("new token not saved", func(t *testing.T) {
+		tr := newTokenRouter(false)
+		tc, _ := newTokenClient(t, tr, true)
+		if err := tc.query(t); err != nil {
+			t.Fatal(err)
+		}
+		first := readTokenFile(t, tc.tk.Path)
+		os.Remove(tc.tk.Path)
+		if err := os.Mkdir(tc.tk.Path, 0o700); err != nil { // the token file cannot be replaced
+			t.Fatal(err)
+		}
+		tc.now = tc.now.Add(issueMinInterval)
+		if err := tc.c.SetAccessToken(ctx, ""); err == nil {
+			t.Fatal("issue reported success although the token was not saved")
+		}
+		if e := tc.c.Access().Error; !strings.Contains(e, "не сохранён") {
+			t.Errorf("access error = %q", e)
+		}
+		// the new token works in this run; the previous one stays: the next start may find only it in the file
+		labels := tr.labels()
+		if len(labels) != 2 || labels[first.ID] != TokenLabel {
+			t.Errorf("tokens = %v, want the previous one kept besides the new one", labels)
+		}
+		if err := tc.query(t); err != nil || tr.seen[len(tr.seen)-1] == first.Value {
+			t.Errorf("request after the failure: err %v, sent the previous token", err)
+		}
+	})
 }
 
 func TestRevokeAccessToken(t *testing.T) {
@@ -522,6 +579,40 @@ func TestRevokeAccessToken(t *testing.T) {
 	tc.query(t)
 	if tc.issues != issues {
 		t.Errorf("a token was issued after revoke")
+	}
+}
+
+// RCI fails during the revocation: the token (admin rights) stays valid on the router, so its file is kept and a
+// retry deletes it.
+func TestRevokeAccessTokenRetryAfterFailure(t *testing.T) {
+	tr := newTokenRouter(false)
+	tc, _ := newTokenClient(t, tr, true)
+	if err := tc.query(t); err != nil {
+		t.Fatal(err)
+	}
+	tr.mu.Lock()
+	tr.down = true
+	tr.mu.Unlock()
+	if err := tc.c.RevokeAccessToken(context.Background()); err == nil {
+		t.Fatal("revoke reported success although the router did not answer")
+	}
+	if len(tr.labels()) != 1 {
+		t.Fatalf("tokens on the router = %v, want appquota's still there", tr.labels())
+	}
+	if _, err := os.Stat(tc.tk.Path); err != nil {
+		t.Fatalf("token file removed although the token is still valid: %v", err)
+	}
+	tr.mu.Lock()
+	tr.down = false
+	tr.mu.Unlock()
+	if err := tc.c.RevokeAccessToken(context.Background()); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(tr.labels()) != 0 {
+		t.Errorf("tokens left after the retry: %v", tr.labels())
+	}
+	if _, err := os.Stat(tc.tk.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("token file kept after the retry")
 	}
 }
 
@@ -642,5 +733,34 @@ func TestSessionIssueNeedsWebAccess(t *testing.T) {
 	}
 	if got := tc.c.Access().Mode; got != AccessDenied {
 		t.Errorf("mode = %q, want denied", got)
+	}
+}
+
+// A redirect from the RCI address is not followed: the access token must not reach another server.
+func TestRCIDoesNotFollowRedirects(t *testing.T) {
+	var leaked sync.Mutex
+	got := ""
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked.Lock()
+		got = r.Header.Get(TokenHeader) + "|reached"
+		leaked.Unlock()
+	}))
+	defer other.Close()
+	rci := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/rci/", http.StatusTemporaryRedirect)
+	}))
+	defer rci.Close()
+	c := NewRCI(rci.URL + "/rci/")
+	c.Tokens = &Tokens{Path: filepath.Join(t.TempDir(), "rci-token"), Now: time.Now, Log: func(string, ...any) {}}
+	if err := writeFileAtomic(c.Tokens.Path, []byte(`{"value":"`+tokB+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.do(context.Background(), []any{show(nil, "version")}); err == nil {
+		t.Error("a redirect answer was taken for a result")
+	}
+	leaked.Lock()
+	defer leaked.Unlock()
+	if got != "" {
+		t.Errorf("request reached the redirect target (token %q)", got)
 	}
 }

@@ -52,7 +52,7 @@ func TestPollErrorWhenRouterWantsToken(t *testing.T) {
 	}
 }
 
-func TestRevokeRCITokenLogsFailure(t *testing.T) {
+func TestRevokeRCITokenReportsFailure(t *testing.T) {
 	f := trafficFake()
 	f.RevokeErr = errors.New("rci: timeout")
 	var buf bytes.Buffer
@@ -63,11 +63,14 @@ func TestRevokeRCITokenLogsFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc.RevokeRCIToken(context.Background())
+	err = svc.RevokeRCIToken(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "повторите удаление") || !strings.Contains(err.Error(), "Токены доступа") {
+		t.Errorf("err = %v, want a failure that tells to retry", err)
+	}
 	if f.Revoked != 1 {
 		t.Errorf("revoke calls = %d, want 1", f.Revoked)
 	}
-	if !strings.Contains(buf.String(), "Токены доступа") {
-		t.Errorf("log = %q, want a pointer to the router's token list", buf.String())
+	if !strings.Contains(buf.String(), "токен доступа appquota не удалён") {
+		t.Errorf("log = %q", buf.String())
 	}
 }

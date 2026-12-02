@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -159,11 +160,59 @@ func TestInstallKeepsOldBinaryOnBadDownload(t *testing.T) {
 			if got, _ := os.ReadFile(bin); string(got) != "old" {
 				t.Errorf("binary = %q, want the old one kept", got)
 			}
-			if _, err := os.Stat(bin + ".new"); !os.IsNotExist(err) {
-				t.Errorf("temporary file left: %v", err)
-			}
+			assertOnlyBinary(t, bin)
 		})
 	}
+}
+
+// assertOnlyBinary: no temporary files are left next to the binary.
+func assertOnlyBinary(t *testing.T, bin string) {
+	t.Helper()
+	ents, err := os.ReadDir(filepath.Dir(bin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if e.Name() != filepath.Base(bin) {
+			t.Errorf("file left next to the binary: %s", e.Name())
+		}
+	}
+}
+
+// Two installs at the same time (two pages, a repeated click): neither spoils the other's download, both end
+// with the new binary in place.
+func TestOverlappingInstalls(t *testing.T) {
+	rel := newRelease(t, "v0.2.0", []byte("new binary"))
+	u, bin := updater(t, rel.server(t), "v0.2.0")
+	firstChecked, secondDone := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	u.Check = func(ctx context.Context, path string) (string, error) {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first { // the first install waits, its file downloaded, until the second one has finished
+			close(firstChecked)
+			<-secondDone
+		}
+		return "v0.2.0", nil
+	}
+	errA := make(chan error, 1)
+	go func() { errA <- u.Install(context.Background(), "v0.2.0") }()
+	<-firstChecked
+	errB := u.Install(context.Background(), "v0.2.0")
+	close(secondDone)
+	if err := <-errA; err != nil {
+		t.Errorf("first install: %v", err)
+	}
+	if errB != nil {
+		t.Errorf("second install: %v", errB)
+	}
+	if got, _ := os.ReadFile(bin); string(got) != "new binary" {
+		t.Errorf("binary = %q", got)
+	}
+	assertOnlyBinary(t, bin)
 }
 
 func TestInstallRejectsBadTag(t *testing.T) {
@@ -184,7 +233,7 @@ func TestLayoutMethodAndRemove(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, p := range []string{"sbin/appquota", "etc/appquota/config.json", "var/appquota/state.json", "share/appquota/LICENSE"} {
+	for _, p := range []string{"sbin/appquota", "sbin/appquota.new-123", "etc/appquota/config.json", "var/appquota/state.json", "share/appquota/LICENSE"} {
 		mk(p, "x")
 	}
 	l := Layout{Root: root, Log: filepath.Join(root, "appquota.log")}
@@ -199,7 +248,7 @@ func TestLayoutMethodAndRemove(t *testing.T) {
 	if err := l.Remove(); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-	for _, p := range []string{"sbin/appquota", "etc/appquota", "var/appquota", "share/appquota", "appquota.log"} {
+	for _, p := range []string{"sbin/appquota", "sbin/appquota.new-123", "etc/appquota", "var/appquota", "share/appquota", "appquota.log"} {
 		if _, err := os.Stat(filepath.Join(root, p)); !os.IsNotExist(err) {
 			t.Errorf("%s left after Remove", p)
 		}
