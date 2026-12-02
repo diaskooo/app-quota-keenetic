@@ -8,42 +8,76 @@ import (
 	"github.com/diaskooo/app-quota-keenetic/internal/store"
 )
 
-// Reason explains why a rule's targets are blocked.
+// Reason explains why a rule is in force: its targets blocked or, for action "throttle", its devices slowed down.
 type Reason string
 
 const (
-	ReasonNone   Reason = ""
-	ReasonLimit  Reason = "limit"  // daily quota used up
-	ReasonWindow Reason = "window" // outside allowed time windows
-	ReasonManual Reason = "manual" // "block now" from the UI
+	ReasonNone    Reason = ""
+	ReasonLimit   Reason = "limit"   // daily time quota used up
+	ReasonTraffic Reason = "traffic" // daily traffic quota used up
+	ReasonWindow  Reason = "window"  // outside allowed time windows
+	ReasonManual  Reason = "manual"  // "block now" from the UI
+	ReasonAlways  Reason = "always"  // throttle rule without limits and windows: slowed down all the time
 )
 
 // Overrides are the parent's manual actions for one day (persisted by store).
 type Overrides = store.Overrides
 
-// Decision is the evaluated state of a rule right now.
-type Decision struct {
-	Blocked   bool   `json:"blocked"`
-	Reason    Reason `json:"reason,omitempty"`
-	Limit     int    `json:"limit_min"` // today's limit including bonus
-	Used      int    `json:"used_min"`
-	Remaining int    `json:"remaining_min"`
-	InWindow  bool   `json:"in_window"`
+// Usage is a rule's consumption today.
+type Usage struct {
+	Minutes int
+	Bytes   int64
 }
 
-// LimitFor returns the base limit for a local weekday.
-func LimitFor(r store.Rule, day time.Weekday) int {
-	if day == time.Saturday || day == time.Sunday {
-		return r.LimitMin.Weekend
+// Decision is the evaluated state of a rule right now. Limits include today's bonus; the time or traffic
+// fields are meaningful only when the rule has that limit (HasTimeLimit, HasTrafficLimit).
+// Blocked means the rule is in force: for action "throttle" the devices are slowed down, not blocked.
+type Decision struct {
+	Blocked         bool   `json:"blocked"`
+	Reason          Reason `json:"reason,omitempty"`
+	HasTimeLimit    bool   `json:"has_time_limit"`
+	Limit           int    `json:"limit_min"`
+	Used            int    `json:"used_min"`
+	Remaining       int    `json:"remaining_min"`
+	HasTrafficLimit bool   `json:"has_traffic_limit"`
+	LimitBytes      int64  `json:"limit_bytes"`
+	UsedBytes       int64  `json:"used_bytes"`
+	RemainingBytes  int64  `json:"remaining_bytes"`
+	InWindow        bool   `json:"in_window"`
+}
+
+func pick(l *store.Limits, day time.Weekday) (int, bool) {
+	if l == nil {
+		return 0, false
 	}
-	return r.LimitMin.Weekday
+	if day == time.Saturday || day == time.Sunday {
+		return l.Weekend, true
+	}
+	return l.Weekday, true
+}
+
+// LimitFor returns the base time limit (minutes) for a local weekday; false if the rule has none.
+func LimitFor(r store.Rule, day time.Weekday) (int, bool) { return pick(r.LimitMin, day) }
+
+// TrafficLimitFor returns the base traffic limit (bytes) for a local weekday; false if the rule has none.
+func TrafficLimitFor(r store.Rule, day time.Weekday) (int64, bool) {
+	mb, ok := pick(r.LimitMB, day)
+	return int64(mb) * store.MiB, ok
 }
 
 // Evaluate decides whether the rule's targets must be blocked at local time now.
-// Precedence: service paused / rule disabled > unblock today > block now > quota or window.
-func Evaluate(r store.Rule, used int, ov Overrides, now time.Time, paused bool) Decision {
-	limit := LimitFor(r, now.Weekday()) + ov.BonusMin
-	d := Decision{Limit: limit, Used: used, Remaining: max(0, limit-used), InWindow: InWindows(r.Windows, now)}
+// Precedence: service paused / rule disabled > unblock today > block now > time quota > traffic quota >
+// always (throttle rule without limits and windows) > window.
+func Evaluate(r store.Rule, u Usage, ov Overrides, now time.Time, paused bool) Decision {
+	d := Decision{Used: u.Minutes, UsedBytes: u.Bytes, InWindow: InWindows(r.Windows, now)}
+	if limit, ok := LimitFor(r, now.Weekday()); ok {
+		d.HasTimeLimit, d.Limit = true, limit+ov.BonusMin
+		d.Remaining = max(0, d.Limit-u.Minutes)
+	}
+	if limit, ok := TrafficLimitFor(r, now.Weekday()); ok {
+		d.HasTrafficLimit, d.LimitBytes = true, limit+int64(ov.BonusMB)*store.MiB
+		d.RemainingBytes = max(0, d.LimitBytes-u.Bytes)
+	}
 	switch {
 	case paused || !r.Enabled:
 		return d
@@ -51,8 +85,12 @@ func Evaluate(r store.Rule, used int, ov Overrides, now time.Time, paused bool) 
 		return d
 	case ov.BlockNow:
 		d.Blocked, d.Reason = true, ReasonManual
-	case used >= limit:
+	case d.HasTimeLimit && u.Minutes >= d.Limit:
 		d.Blocked, d.Reason = true, ReasonLimit
+	case d.HasTrafficLimit && u.Bytes >= d.LimitBytes:
+		d.Blocked, d.Reason = true, ReasonTraffic
+	case r.Throttles() && !d.HasTimeLimit && !d.HasTrafficLimit && len(r.Windows) == 0:
+		d.Blocked, d.Reason = true, ReasonAlways
 	case !d.InWindow:
 		d.Blocked, d.Reason = true, ReasonWindow
 	}

@@ -60,6 +60,9 @@
 ## Веб-интерфейс (M4, 2026-11-30)
 - Каталог `show ntce applications` + `groups` (~1,3 МБ JSON) читается потоково (`json.Decoder.Token`), в памяти — только
   компактные записи (3699 приложений, 52 категории); кэш на 24 ч, выгружается после 15 мин без поиска.
+  **Изменено (2026-12-02):** каталог остаётся в памяти (~0,5 МБ; чтение с роутера — 2–3 с на ответ RCI 1,28 МБ),
+  цикл опроса загружает его после старта и обновляет раз в сутки, при ошибке — повтор через 10 мин, старая копия остаётся.
+  RSS сервиса в простое — 2,2 МБ, пик — 7,3 МБ (`VmHWM`), так что постоянный каталог укладывается в бюджет.
   RSS сервиса после загрузки каталога — 7,7–8,3 МБ (бюджет 10 МБ), MemAvailable роутера ~28–30 МБ.
 - 23 записи каталога имеют пробелы в short-имени (`Keenetic Cloud`, `MikroTik services`, …) — их нельзя подставить в
   `ntce filter profile … application <short>`; проверка конфига их отклоняет, поиск не показывает.
@@ -74,6 +77,30 @@
   `no auth`, тот же upstream), создан через `ndmc -c` из Entware и сохранён. Из LAN `https://appquota-lan.<имя-KeenDNS>.keenetic.name`
   — 200 без логина, POST без `X-AQ-Request` — 403. Имя резолвится во внешний адрес (hairpin), источник остаётся LAN.
   Компромисс: устройства с квотой тоже в LAN и могут открыть страницу.
+  **Убрано (2026-12-02):** страница всегда требует входа (своя форма, пароль проверяет роутер), прокси `appquota-lan`
+  удаляется при установке; из дома без KeenDNS — `lan_listen` (тоже со входом).
+
+## Вход в веб-интерфейс роутера, `/auth` (2026-12-02)
+- `GET http://127.0.0.1/auth` (порт 80, из Entware) → `401` и два `WWW-Authenticate`: `x-ndw2-interactive realm=… challenge=…
+  session_cookie=…` и `x-ndw4-interactive endpoint="/auth" data="e30="`; cookie сессии живёт 20 с (`Max-Age=20`).
+- **`x-ndw2`** (`sha256(challenge + md5(login:realm:password))`) пароль `admin`, заданный на KeeneticOS 5, **не принимает**
+  (401 и с loopback, и с ПК) — у такого пароля нет ndw2-верификатора. Веб-панель сначала пробует ndw4, ndw2 — запасной.
+- **`x-ndw4-interactive`** (восстановлено по JS веб-панели 5.02, проверено на роутере — вход `admin` проходит):
+  1. `POST /auth {login, nonce: b64(16 байт)}` → 401, `X-NDM-Data` = b64 JSON `{salt (16 байт), nonce, iter: 2, memcost: 8}`;
+  2. `key = Argon2id(password, salt, iter, memcost КиБ, 1 поток, 64 байта)`; `ck = HMAC-SHA3-512(key, "NDW4 Interactive Client Key")`,
+     `sk = HMAC(key, "NDW4 Interactive Server Key")`, `stored = SHA3-512(ck)`;
+     `msg = login1=L,nonce1=N1;iter2=I,memcost2=M,nonce2=N2,salt2=S;login3=L,nonce3=N2`;
+     `POST {login, nonce: N2, proof: b64(ck ⊕ HMAC(stored, msg))}` → 401, `X-NDM-Data` `{signature}`;
+  3. `signature` должна равняться `HMAC(sk, msg)` — иначе пароль неверен (для неизвестного пользователя ответ такой же,
+     подпись-приманка); `POST {login, nonce: N2, "signature-proof": b64(ck ⊕ HMAC(stored, msg + ";signature4=" + signature))}` → 200.
+  Argon2id на роутере — 3–11 мс.
+- Неудачные входы с `127.0.0.1` lockout-policy роутера не блокирует (`Netfilter::Lockout::Manager: "Http": system failed …
+  invalid address '127.0.0.1'`) — от перебора защищает собственный лимит appquota (5 ошибок → 5 мин).
+- ❗ В журнале при опросе RCI: `Core::Scgi::Auth::Handler: obsolete unauthenticated loopback RCI access will be removed soon,
+  consider switching to access tokens`. Доступ к RCI на `127.0.0.1:79` без авторизации, на котором стоит appquota, в будущих
+  прошивках уберут — понадобится авторизация RCI (токен доступа).
+- Прокси `appquota`: `auth` выключается RCI-запросом `{"ip":{"http":{"proxy":{"name":"appquota","auth":{"no":true}}}}}`
+  (ответ `"appquota": disabled authentication`), затем `system configuration save`.
 
 ## ❗ Инцидент: служба NTCE выключилась во время установки Entware
 - В резервной копии 17:44 есть `service ntce`; после установки Entware (~18:00) строки нет ни в running-, ни в startup-config.
@@ -99,3 +126,34 @@
   Лимит 480 рядов: в 1 дне по приложениям он достигается (показаны недавно активные пары, в UI — пометка).
 - Сумма за 3 часа совпадает по порядку с «Монитором трафика» Keenetic (Instagram ~392 МБ против 372 МБ ↓ + 6,65 МБ ↑).
 - После перезагрузки роутера история rrd начинается заново — график до перезагрузки пустой.
+
+## Классификация в conntrack, QoS, лимиты скорости (2026-12-02, только чтение)
+- `/proc/net/nf_conntrack`: у соединения есть `app=<id> grp=<id>`, MAC клиента, `[FASTNAT]`, `mark`/`nmark`/`sc` — последние
+  с приложением не связаны. Совпадения iptables по приложению в ядре нет; DPI — через NFQUEUE (`ntce0`).
+- Ряд rrd категории не равен сумме рядов её приложений по каталогу: категория соединения может отличаться от категории
+  приложения в каталоге.
+- `ppe software`, `no ppe hardware`; модулем ядра из qdisc — только `sch_cake`; `tc`, `iptables`, `conntrack` в системе нет.
+- IntelliQoS: `ntce qos category <calling|gaming|streaming|work|surfing|other|filetransfering> priority <1–7>`.
+- RCI-узлы `ip/traffic-shape/host`, `ip/traffic-shape/unknown-host`, `interface/Home/traffic-shape`, `ntce/upstream` существуют.
+- Подробно и выводы: `docs/research-filters.md`.
+
+## Лимит скорости устройства и приоритеты IntelliQoS: запись (2026-12-02)
+Временные изменения без `system configuration save`, исходное состояние возвращено.
+- `ip traffic-shape host 02:00:00:00:00:01 rate 2048 asymmetric 512` → в `running-config` та же строка,
+  RCI `/rci/ip/traffic-shape/host` → `[{"mac": …, "rate": 2048, "upstream-rate": 512}]`. Команда без `asymmetric`
+  заменяет лимит целиком; `no ip traffic-shape host <mac>` снимает; `no` для хоста без лимита — «No rate limit exists
+  for host», без ошибки.
+- `ntce qos category <группа> priority <n>`: приоритеты — перестановка, команда **меняет группы местами**
+  (`streaming priority 7` → у filetransfering становится 3). В блоке `ntce` всегда все 7 строк ` qos category … priority …`;
+  RCI `/rci/ntce/qos` → `{"category": [{"category": "calling", "priority": 1}, …]}`. Формы `no` нет; 8 — ошибка
+  «priority value must be in [1..6] range» (при этом 7 принимается).
+
+## Весь трафик устройства: `show ip hotspot chart` (2026-12-02, только чтение)
+- `{"show":{"ip":{"hotspot":{"chart":{"items":"<mac>","detail":1,"attributes":"sumbytes"}}}}}` — ряд rrd по MAC,
+  64 точки; шаги `detail` 3 / 60 / 180 / **1440** с (у NTCE rrd последний — 1350 с). Считает ndm без NTCE.
+- Сумма ряда = `rxbytes`/`txbytes` хоста в `show ip hotspot` (64 бита, с загрузки роутера, не сбрасываются при
+  переподключении к Wi-Fi); сумма по хостам ≈ WAN −4 %.
+- `no data for host` (незарегистрированный хост — только агрегат `unregistered`) в журнал **не пишется**; но при
+  нескольких MAC в `items` ответ обрывается на хосте без данных.
+- `show ip hotspot` показывает текущий лимит скорости хоста: `traffic-shape: {rx, tx, mode, schedule}`.
+- Подробно и выводы: `docs/research-traffic-throttle.md`.

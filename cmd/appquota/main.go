@@ -10,10 +10,13 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
 	// The zone database inside the binary (~450 KB): Entware rarely has zoneinfo installed, and without it
@@ -30,12 +33,25 @@ import (
 var version = "dev"
 
 func main() {
+	// started as /opt/etc/init.d/S99appquota (a symlink to the binary): act as the init script
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == initName {
+		os.Exit(runInit(os.Args[1:], os.Stdout))
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+const usage = `usage: appquota <command> [flags]
+  serve       run the service; the mode (dry-run | run) is in the config, a missing config is created
+  run         run the service blocking (older init scripts; the config's "mode" wins when set)
+  dry-run     run the service observing only (older init scripts; the config's "mode" wins when set)
+  mode        print the mode, or set it: appquota mode run|dry-run [-if-unset] [-config file]
+  uninstall   remove appquota's profiles, speed limits and priorities from the router
+  init        act as the init script: appquota init start|stop|restart|status
+  version     print the version`
+
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: appquota <run|dry-run|uninstall|version> [flags]")
+		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	mode, rest := args[0], args[1:]
@@ -43,24 +59,43 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return 0
-	case service.ModeDryRun, service.ModeRun, "uninstall":
+	case "serve", service.ModeDryRun, service.ModeRun, "uninstall":
 		return serve(mode, rest, stderr)
+	case "supervise":
+		return supervise(rest, stderr)
+	case "mode":
+		return setMode(rest, stdout, stderr)
+	case "init":
+		return runInit(rest, stdout)
 	default:
-		fmt.Fprintf(stderr, "appquota: unknown mode %q\n", mode)
+		fmt.Fprintf(stderr, "appquota: unknown mode %q\n%s\n", mode, usage)
 		return 2
+	}
+}
+
+// serviceFlags are the flags of the service commands (serve, run, dry-run, uninstall, supervise).
+type serviceFlags struct {
+	cfgPath, stateDir, rci, authURL, logPath *string
+}
+
+func newServiceFlags(fs *flag.FlagSet) serviceFlags {
+	return serviceFlags{
+		cfgPath:  fs.String("config", "/opt/etc/appquota/config.json", "config file"),
+		stateDir: fs.String("state-dir", "/opt/var/appquota", "directory for state.json and history.json"),
+		rci:      fs.String("rci", router.DefaultEndpoint, "RCI endpoint"),
+		authURL:  fs.String("auth", router.DefaultAuthEndpoint, "login endpoint of the router web interface (checks passwords)"),
+		logPath:  fs.String("log", "", "log file (rotated at 1 MB); empty = stderr"),
 	}
 }
 
 func serve(mode string, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet(mode, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	cfgPath := fs.String("config", "/opt/etc/appquota/config.json", "config file")
-	stateDir := fs.String("state-dir", "/opt/var/appquota", "directory for state.json and history.json")
-	rci := fs.String("rci", router.DefaultEndpoint, "RCI endpoint")
-	logPath := fs.String("log", "", "log file (rotated at 1 MB); empty = stderr")
+	f := newServiceFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	cfgPath, stateDir, rci, authURL, logPath := f.cfgPath, f.stateDir, f.rci, f.authURL, f.logPath
 
 	var out io.Writer = stderr
 	if *logPath != "" {
@@ -75,16 +110,30 @@ func serve(mode string, args []string, stderr io.Writer) int {
 	logger := log.New(out, "", log.LstdFlags)
 	setMemoryDefaults()
 
+	if mode == "serve" {
+		// a new installation from an archive carries no config (an update must not overwrite one)
+		if created, err := store.EnsureConfig(*cfgPath); err != nil {
+			logger.Printf("конфигурация: %v", err)
+			return 1
+		} else if created {
+			logger.Printf("создана пустая конфигурация %s (режим наблюдения)", *cfgPath)
+		}
+	}
 	cfg, err := store.LoadConfig(*cfgPath)
 	if err != nil {
 		logger.Printf("конфигурация: %v", err)
 		return 1
 	}
 	rt := router.NewRCI(*rci)
+	rt.AuthEndpoint = *authURL
 	useRouterZone(rt, logger)
+	var lan *web.LANServer // created below, after the handler that needs the service
 	svcMode := mode
-	if mode == "uninstall" {
+	switch mode {
+	case "uninstall":
 		svcMode = service.ModeRun
+	case "serve":
+		svcMode = service.ModeDryRun // while the config has no "mode"
 	}
 	svc, err := service.New(service.Options{
 		Router: rt,
@@ -94,9 +143,11 @@ func serve(mode string, args []string, stderr io.Writer) int {
 			State:   filepath.Join(*stateDir, "state.json"),
 			History: filepath.Join(*stateDir, "history.json"),
 		},
-		Log:     logger,
-		Version: version,
-		Mode:    svcMode,
+		Log:      logger,
+		Version:  version,
+		Mode:     svcMode,
+		BindLAN:  func(addr string) error { return lan.Bind(addr) },
+		LANAddrs: localAddrs,
 	})
 	if err != nil {
 		logger.Printf("запуск: %v", err)
@@ -123,25 +174,80 @@ func serve(mode string, args []string, stderr io.Writer) int {
 		logger.Printf("порт %s: %v", cfg.Listen, err)
 		return 1
 	}
-	srv := &http.Server{Handler: web.NewHandler(svc), ReadHeaderTimeout: 10 * time.Second}
+	exit := &exitCode{stop: stop}
+	m := newMaintenance(svc, exit, *logPath, logger)
+	handler := web.NewHandler(controller{svc, m}, time.Now)
+	// loopback is reached only through the KeenDNS proxy, which the browser talks to over HTTPS
+	srv := &http.Server{Handler: web.SecureCookies(handler), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Printf("http: %v", err)
 			stop()
 		}
 	}()
-	logger.Printf("appquota %s запущен: режим %s, опрос каждые %d с, http %s", version, mode, cfg.PollIntervalSec, cfg.Listen)
+	// the home-network address (lan_listen) is optional and can be changed from the page while running
+	lan = web.NewLANServer(handler, logger.Printf)
+	svc.StartLAN()
+	logger.Printf("appquota %s запущен: режим %s, опрос каждые %d с, http %s", version, svc.Status().Mode, cfg.PollIntervalSec, cfg.Listen)
 
 	runErr := svc.Run(ctx) // returns after ctx is done, having saved state
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	srv.Shutdown(shutCtx)
+	lan.Shutdown(shutCtx)
+	if code := exit.get(); code == exitRemoved {
+		// the state was saved on the way out: only now can the files go
+		if err := m.layout.Remove(); err != nil {
+			logger.Printf("удаление файлов: %v", err)
+		}
+		return exitRemoved
+	} else if code == exitRestart {
+		logger.Printf("перезапуск с новой версией")
+		return exitRestart
+	}
 	if runErr != nil {
 		logger.Printf("сохранение состояния при остановке: %v", runErr)
 		return 1
 	}
 	logger.Printf("остановлен")
 	return 0
+}
+
+// localAddrs lists the router's private IPv4 addresses (home and guest segments are bridges: br0, br1, ...),
+// bridges first: these are the choices for the home-network address of the page.
+func localAddrs() ([]service.LANAddr, error) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("сетевые интерфейсы: %w", err)
+	}
+	var out []service.LANAddr
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(ipn.IP)
+			if ip = ip.Unmap(); ok && ip.Is4() && ip.IsPrivate() {
+				out = append(out, service.LANAddr{IP: ip.String(), Interface: ifc.Name})
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		bi, bj := strings.HasPrefix(out[i].Interface, "br"), strings.HasPrefix(out[j].Interface, "br")
+		if bi != bj {
+			return bi
+		}
+		return out[i].Interface < out[j].Interface
+	})
+	return out, nil
 }
 
 // useRouterZone makes log timestamps use the router's local time zone (the Entware process has no TZ).

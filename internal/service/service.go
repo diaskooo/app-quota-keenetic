@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,12 +31,16 @@ const (
 	// RetryEvery is the poll delay while the router is unreachable or its clock is not synced yet
 	// (right after a boot: RCI comes up later than Entware, NTP later still).
 	RetryEvery = 15 * time.Second
+	// FastPoll is the poll interval while a traffic limit is about to run out (rrd minute buckets).
+	FastPoll = time.Minute
 )
 
-// Modes.
+// Modes (config "mode"; the start mode applies while the config has none).
 const (
-	ModeDryRun = "dry-run" // account and evaluate, never change the router
-	ModeRun    = "run"     // account, evaluate and enforce
+	// ModeDryRun accounts and evaluates without blocking: the router is changed only to take back what an
+	// earlier run mode set (profiles, speed limits, priorities).
+	ModeDryRun = store.ModeDryRun
+	ModeRun    = store.ModeRun // account, evaluate and enforce
 )
 
 // Paths are the files the service persists.
@@ -51,7 +58,7 @@ type Service struct {
 	now     func() time.Time
 	log     *log.Logger
 	version string
-	mode    string
+	mode    string // start mode: used while the config has no "mode"
 	retry   time.Duration
 
 	mu       sync.Mutex
@@ -63,6 +70,13 @@ type Service struct {
 
 	wake chan struct{}
 	cat  catalogCache
+
+	// traffic of rules with a traffic limit at the previous cycle, for the rate estimate of adaptive polling
+	trafficPrev map[string]trafficSample
+	fastPoll    bool // a traffic limit may run out before the next regular poll
+
+	bindLAN  func(addr string) error
+	lanAddrs func() ([]LANAddr, error)
 }
 
 // Options configure a Service.
@@ -73,8 +87,13 @@ type Options struct {
 	Now     func() time.Time // defaults to time.Now
 	Log     *log.Logger      // defaults to stderr
 	Version string
-	Mode    string        // ModeDryRun (default) or ModeRun
+	Mode    string        // start mode while the config has no "mode": ModeDryRun (default) or ModeRun
 	Retry   time.Duration // delay after an incomplete cycle; defaults to RetryEvery
+
+	// BindLAN starts serving the page on the home-network address ("" = stop); nil means "lan_listen" can be
+	// changed only in the file. LANAddrs lists the router's own addresses for that setting.
+	BindLAN  func(addr string) error
+	LANAddrs func() ([]LANAddr, error)
 }
 
 // New loads persisted state and returns a ready service. A corrupt state file is moved aside
@@ -107,8 +126,10 @@ func New(o Options) (*Service, error) {
 	s := &Service{
 		r: o.Router, cfg: o.Config, paths: o.Paths, now: o.Now, log: o.Log,
 		version: o.Version, mode: o.Mode, retry: o.Retry, st: st, zone: time.Local, wake: make(chan struct{}, 1),
+		bindLAN: o.BindLAN, lanAddrs: o.LANAddrs,
 	}
-	s.status = Status{Version: o.Version, Mode: o.Mode, StartedAt: o.Now()}
+	// the mode in force from the start, not after the first poll: the startup log line reports it
+	s.status = Status{Version: o.Version, Mode: s.modeLocked(), StartedAt: o.Now()}
 	return s, nil
 }
 
@@ -142,11 +163,17 @@ func (s *Service) runCycle(ctx context.Context) time.Duration {
 	if err != nil {
 		s.log.Printf("цикл: %v", err)
 	}
-	s.dropIdleCatalog(s.now())
+	if err == nil {
+		s.refreshCatalog(ctx)
+	}
 	interval := s.pollInterval() // the config can change through the API
 	s.mu.Lock()
 	synced := s.status.ClockSynced
+	fast := s.fastPoll
 	s.mu.Unlock()
+	if fast && FastPoll < interval {
+		interval = FastPoll
+	}
 	if (err != nil || !synced) && s.retry < interval {
 		return s.retry
 	}
@@ -214,8 +241,12 @@ func (s *Service) Cycle(ctx context.Context) error {
 	}
 	for _, p := range plan {
 		rule := p.rule.ID
+		kind := router.KindApplication
+		if p.rule.AllTraffic() {
+			kind = router.KindHost
+		}
 		in := usage.Input{
-			Rule: rule, MAC: p.mac, Threshold: s.cfg.Threshold(p.rule), Detail: p.detail,
+			Rule: rule, MAC: p.mac, Threshold: s.cfg.Threshold(p.rule), Kind: kind, Detail: p.detail,
 			UptimeNow: rs.Uptime, NowEpoch: now.Unix(),
 			Blocked: func(m usage.Minute) bool { return s.blockedAtLocked(rule, m) },
 		}
@@ -230,6 +261,7 @@ func (s *Service) Cycle(ctx context.Context) error {
 	s.dirty = true
 
 	dayChanged := s.rolloverLocked(now)
+	s.updateFastPollLocked(now)
 	s.enforceLocked(ctx, now, rs)
 	s.updateStatusLocked(now)
 	if dayChanged || now.Sub(s.lastSave) >= SnapshotEvery {
@@ -267,6 +299,7 @@ func (s *Service) observeLocked(now time.Time, rs router.State) {
 	s.status.Uptime = rs.Uptime
 	s.status.ClockSynced = rs.Synced
 	s.status.NTCE = rs.NTCE
+	s.status.Publish = publishStatus(rs, s.cfg.Listen)
 	s.status.LastError = ""
 	if rs.Zone != nil {
 		s.zone = rs.Zone
@@ -283,7 +316,7 @@ func (s *Service) setError(now time.Time, err error) {
 // recoverNTCELocked re-enables the classifier if the router switched it off (memory watcher), at most once per
 // RecoverEvery, when allowed by config and in run mode (R24).
 func (s *Service) recoverNTCELocked(ctx context.Context, now time.Time, rs router.State) {
-	if rs.NTCE.ServiceEnabled || s.mode != ModeRun || !s.cfg.NTCEAutorecover || s.st.Uninstalled {
+	if rs.NTCE.ServiceEnabled || s.modeLocked() != ModeRun || !s.cfg.NTCEAutorecover || s.st.Uninstalled {
 		return
 	}
 	if now.Unix()-s.st.LastRecover < int64(RecoverEvery/time.Second) {
@@ -317,7 +350,7 @@ func (s *Service) markSeenLocked(now time.Time, present map[string]map[router.Ta
 		}
 	}
 	// forget entries older than the coarsest history (1 day)
-	cutoff := now.Unix() - int64(64*router.StepSeconds(3))
+	cutoff := now.Unix() - int64(64*router.StepSeconds(router.KindApplication, 3))
 	for mac, m := range s.st.Seen {
 		for k, ts := range m {
 			if ts < cutoff {
@@ -339,9 +372,11 @@ type planItem struct {
 
 // buildQueriesLocked queries, per enabled rule and host, only the targets that the router has seen on the
 // host within the history window of the chosen detail (queries for unseen targets only produce router log errors).
+// All traffic of a host (KindHost) is always queried: the router does not log "no data" for it.
 func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Query, []planItem) {
 	var qs []router.Query
 	var plan []planItem
+	groupOf := s.groupOf()
 	for _, rule := range s.cfg.Rules {
 		if !rule.Enabled {
 			continue
@@ -350,17 +385,18 @@ func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Q
 		if !ok {
 			continue
 		}
+		targets := countedTargets(rule.Targets, groupOf)
 		for _, mac := range g.Hosts {
 			wm := s.st.Ledger.Watermark(rule.ID, mac)
 			detail := usage.DetailFor(wm, rs.Uptime)
-			window := int64(64 * router.StepSeconds(detail))
+			window := int64(64 * router.StepSeconds(router.KindApplication, detail))
 			// After a gap (no watermark: first poll, reboot) or an outage (coarse detail) an app may have been
 			// opened and closed while nobody looked: ask for every target once, accepting a few router log errors.
 			probeAll := wm == 0 || detail > 1
 			p := planItem{rule: rule, mac: mac, detail: detail}
-			for _, t := range rule.Targets {
+			for _, t := range targets {
 				rt := t.RouterTarget()
-				if seen, ok := s.st.Seen[mac][targetKey(rt)]; probeAll || (ok && now.Unix()-seen <= window) {
+				if seen, ok := s.st.Seen[mac][targetKey(rt)]; rt.Kind == router.KindHost || probeAll || (ok && now.Unix()-seen <= window) {
 					qs = append(qs, router.Query{MAC: mac, Target: rt, Detail: detail})
 					p.idx = append(p.idx, len(qs)-1)
 				}
@@ -369,6 +405,33 @@ func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Q
 		}
 	}
 	return qs, plan
+}
+
+// countedTargets are the rule targets whose series are summed for accounting: an application whose category is
+// a target of the same rule is left out, its traffic is already in the category's series (validation rejects
+// such a pair only when the application's group is known, older configs may still hold one).
+func countedTargets(ts []store.Target, groupOf func(app int) int) []store.Target {
+	groups := map[int]bool{}
+	for _, t := range ts {
+		if t.Kind == router.KindGroup {
+			groups[t.ID] = true
+		}
+	}
+	if len(groups) == 0 {
+		return ts
+	}
+	out := make([]store.Target, 0, len(ts))
+	for _, t := range ts {
+		g := t.Group
+		if g == 0 && t.Kind == router.KindApplication {
+			g = groupOf(t.ID)
+		}
+		if t.Kind == router.KindApplication && groups[g] {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // rolloverLocked closes the previous day into history when the local date changes.
@@ -390,10 +453,7 @@ func (s *Service) rolloverLocked(now time.Time) bool {
 	prevDate, ps, pe := usage.Day(prev, s.zone)
 	rec := store.DayRecord{Date: prevDate, Rules: map[string]store.RuleDay{}}
 	for _, r := range s.cfg.Rules {
-		rec.Rules[r.ID] = store.RuleDay{
-			Minutes: s.st.Ledger.Used(r.ID, ps, pe),
-			Hosts:   s.st.Ledger.UsedByHost(r.ID, ps, pe),
-		}
+		rec.Rules[r.ID] = s.ruleDayLocked(r.ID, ps, pe)
 	}
 	if err := store.AppendHistory(s.paths.History, rec, HistoryDays); err != nil {
 		s.log.Printf("история за %s не записана: %v", prevDate, err)
@@ -409,6 +469,7 @@ func (s *Service) rolloverLocked(now time.Time) bool {
 		}
 		s.st.Blocks[rule] = kept
 	}
+	s.st.PruneJournal(now.Unix())
 	s.st.Day = date
 	s.log.Printf("новые сутки %s; итог за %s записан в историю", date, prevDate)
 	return true
@@ -429,10 +490,60 @@ func (s *Service) decisionsLocked(now time.Time) map[string]policy.Decision {
 	out := map[string]policy.Decision{}
 	for _, r := range s.cfg.Rules {
 		ov := s.st.Overrides[r.ID].For(date)
-		used := s.st.Ledger.Used(r.ID, start, end)
+		used := policy.Usage{Minutes: s.st.Ledger.Used(r.ID, start, end), Bytes: s.st.Ledger.UsedBytes(r.ID, start, end)}
 		out[r.ID] = policy.Evaluate(r, used, ov, now.In(s.zone), s.st.Paused || !s.cfg.Enabled || s.st.Uninstalled)
 	}
 	return out
+}
+
+// ruleDayLocked is a rule's usage in [from, to) as kept in history.
+func (s *Service) ruleDayLocked(rule string, from, to usage.Minute) store.RuleDay {
+	d := store.RuleDay{
+		Minutes: s.st.Ledger.Used(rule, from, to),
+		Hosts:   s.st.Ledger.UsedByHost(rule, from, to),
+		Bytes:   s.st.Ledger.UsedBytes(rule, from, to),
+	}
+	if hb := s.st.Ledger.UsedBytesByHost(rule, from, to); len(hb) > 0 {
+		d.HostBytes = hb
+	}
+	return d
+}
+
+type trafficSample struct {
+	at    time.Time
+	bytes int64
+}
+
+// updateFastPollLocked estimates, per rule with a traffic limit, how fast its traffic grows and switches to
+// FastPoll while the rest of the limit could be used up before the next regular poll (plus the ~1 min the
+// router needs to close an rrd bucket): a fast download would otherwise overshoot the limit by gigabytes.
+func (s *Service) updateFastPollLocked(now time.Time) {
+	interval := time.Duration(s.cfg.PollIntervalSec) * time.Second
+	prev := s.trafficPrev
+	s.trafficPrev = map[string]trafficSample{}
+	s.fastPoll = false
+	date, _, _ := usage.Day(now, s.zone)
+	lifted := s.st.Paused || !s.cfg.Enabled || s.st.Uninstalled
+	for id, d := range s.decisionsLocked(now) {
+		if !d.HasTrafficLimit || lifted || d.RemainingBytes == 0 || s.st.Overrides[id].For(date).UnblockToday {
+			continue // nothing the limit could switch on today: no need to watch it closely
+		}
+		s.trafficPrev[id] = trafficSample{at: now, bytes: d.UsedBytes}
+		p, ok := prev[id]
+		if !ok || d.Blocked || !now.After(p.at) || d.UsedBytes < p.bytes {
+			continue // no rate yet, nothing to watch, or a new day started
+		}
+		rate := float64(d.UsedBytes-p.bytes) / now.Sub(p.at).Seconds()
+		if needFastPoll(d.RemainingBytes, rate, interval) {
+			s.fastPoll = true
+		}
+	}
+}
+
+// needFastPoll reports whether `remaining` bytes may run out within the next poll at `rate` bytes per second.
+func needFastPoll(remaining int64, rate float64, interval time.Duration) bool {
+	horizon := interval + time.Minute // the newest rrd bucket closes a minute late
+	return rate > 0 && float64(remaining) <= rate*horizon.Seconds()
 }
 
 // managedHostsLocked are the hosts of groups referenced by enabled rules.
@@ -454,8 +565,10 @@ func (s *Service) managedHostsLocked() map[string]bool {
 	return hosts
 }
 
-// enforceLocked computes the desired blocks and applies the minimal router changes: each blocked host gets its
-// managed profile aq_<mac> as an additional filter profile; the host's own profiles are never touched.
+// enforceLocked computes the desired blocks and speed limits and applies the minimal router changes: each
+// blocked host gets its managed profile aq_<mac> as an additional filter profile (the host's own profiles are
+// never touched); each host of a throttle rule in force gets a speed limit under a lease (enforce.PlanShapes);
+// each IntelliQoS entry in its windows gives its groupset a priority under a lease (enforce.PlanQoS).
 // In dry-run it only reports what it would do.
 func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.State) {
 	decisions := s.decisionsLocked(now)
@@ -463,11 +576,18 @@ func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.St
 	for mac := range s.managedHostsLocked() {
 		desired[mac] = enforce.Want{}
 	}
+	shapes := map[string]router.Shape{}
 	for _, r := range s.cfg.Rules {
 		if !decisions[r.ID].Blocked || !r.Enabled {
 			continue
 		}
 		g, _ := s.cfg.GroupByID(r.Group)
+		if r.Throttles() {
+			for _, mac := range g.Hosts {
+				shapes[mac] = slowest(shapes[mac], r.Throttle.Shape())
+			}
+			continue
+		}
 		for _, mac := range g.Hosts {
 			w := desired[mac]
 			for _, t := range r.Targets {
@@ -481,44 +601,235 @@ func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.St
 		}
 	}
 
-	cmds := enforce.Plan(rs.Filter, desired)
-	if s.mode != ModeRun {
-		s.status.Pending = cmds
-		s.recordBlocksLocked(now, decisions, false)
+	qos := s.qosWantLocked(now)
+	s.journalLocked(now, decisions, qos)
+	ch := changes{profiles: enforce.Plan(rs.Filter, desired)}
+	ch.shapes, ch.shapeLeases = enforce.PlanShapes(rs.Shapes, shapes, s.st.Shapes)
+	ch.qos, ch.qosLease = enforce.PlanQoS(rs.QoS, qos, s.st.QoS)
+	if s.modeLocked() != ModeRun {
+		s.status.Pending = slices.Concat(ch.profiles, ch.shapes, ch.qos)
+		s.recordBlocksLocked(now, decisions, func(store.Rule) bool { return false })
+		s.releaseLocked(ctx, rs)
 		return
 	}
 	s.status.Pending = nil
 	s.status.EnforceError = ""
-	ok := true
-	if len(cmds) > 0 {
-		res, err := s.r.Exec(ctx, append(cmds, "system configuration save"))
-		if err == nil {
-			err = firstExecError(res)
+	ok := s.applyLocked(ctx, ch)
+	// a router without the traffic shaper must not stop the accounting of blocking rules, and vice versa
+	s.recordBlocksLocked(now, decisions, func(r store.Rule) bool {
+		if r.Throttles() {
+			return ok.shapes
 		}
-		if err != nil {
-			ok = false
-			s.status.EnforceError = fmt.Sprintf("изменение профилей: %v", err)
-			s.log.Printf("изменение профилей: %v", err)
-		} else {
-			s.log.Printf("профили обновлены: %d команд", len(cmds))
+		return ok.profiles
+	})
+}
+
+// modeLocked is the mode in force: the config's, else the start mode.
+func (s *Service) modeLocked() string {
+	if s.cfg.Mode != "" {
+		return s.cfg.Mode
+	}
+	return s.mode
+}
+
+// releaseLocked takes back what run mode set on the router — managed profiles (also leftovers), speed limits and
+// IntelliQoS priorities under a lease — when the mode is switched to dry-run: observation never blocks. Nothing
+// is sent when appquota holds nothing.
+func (s *Service) releaseLocked(ctx context.Context, rs router.State) {
+	ch := changes{profiles: enforce.Plan(rs.Filter, nil)}
+	ch.shapes, ch.shapeLeases = enforce.PlanShapes(rs.Shapes, nil, s.st.Shapes)
+	ch.qos, ch.qosLease = enforce.PlanQoS(rs.QoS, nil, s.st.QoS)
+	if len(ch.profiles)+len(ch.shapes)+len(ch.qos) == 0 && maps.Equal(ch.shapeLeases, s.st.Shapes) && ch.qosLease.Equal(s.st.QoS) {
+		return
+	}
+	s.status.EnforceError = ""
+	s.applyLocked(ctx, ch)
+	s.log.Printf("режим наблюдения: блокировки, лимиты скорости и приоритеты appquota сняты")
+}
+
+// qosWantLocked are the IntelliQoS priorities the schedule asks for at local time now; none while paused,
+// switched off or uninstalled.
+func (s *Service) qosWantLocked(now time.Time) map[string]int {
+	want := map[string]int{}
+	if s.st.Paused || !s.cfg.Enabled || s.st.Uninstalled {
+		return want
+	}
+	for _, q := range s.cfg.QoS {
+		if q.Enabled && policy.InWindows(q.Windows, now.In(s.zone)) {
+			want[q.Category] = q.Priority
 		}
 	}
-	s.recordBlocksLocked(now, decisions, ok)
+	return want
+}
+
+// slowest is the stricter of two speed limits in each direction (zero Shape = none yet).
+func slowest(a, b router.Shape) router.Shape {
+	if a.Rate == 0 {
+		return b
+	}
+	return router.Shape{Rate: min(a.Rate, b.Rate), Upstream: min(a.Up(), b.Up())}.Normalize()
+}
+
+// changes are the router commands of one cycle: filter profiles, and the owned settings (speed limits, IntelliQoS
+// priorities) with the leases to hold once their commands succeed.
+type changes struct {
+	profiles    []string
+	shapes      []string
+	shapeLeases map[string]store.ShapeLease
+	qos         []string
+	qosLease    *store.QoSLease
+}
+
+// applied tells which parts of the changes the router now holds (and saved).
+type applied struct{ profiles, shapes, qos bool }
+
+// applyLocked sends the changes in one batch with a configuration save. Before commands for owned settings are
+// sent the leases they touch are saved as pending: if the process dies right after the command, the next start
+// still knows the setting is appquota's and what to put back. Each part is reported separately.
+func (s *Service) applyLocked(ctx context.Context, ch changes) applied {
+	var problems []string
+	ok := applied{profiles: true, shapes: true, qos: true}
+	if len(ch.shapes) > 0 || len(ch.qos) > 0 {
+		preShapes := pendingShapes(s.st.Shapes, ch.shapeLeases, touchedHosts(ch.shapes))
+		preQoS := s.st.QoS
+		if len(ch.qos) > 0 {
+			preQoS = pendingQoS(s.st.QoS, ch.qosLease)
+		}
+		if !maps.Equal(preShapes, s.st.Shapes) || !preQoS.Equal(s.st.QoS) {
+			s.st.Shapes, s.st.QoS = preShapes, preQoS
+			s.dirty = true
+			if err := s.saveLocked(); err != nil {
+				// without a saved lease a setting changed now could later be taken for the owner's own
+				problems = append(problems, fmt.Sprintf("лимиты скорости и приоритеты не изменены: состояние не сохранено: %v", err))
+				ch.shapes, ch.qos = nil, nil
+				ok.shapes, ok.qos = false, false
+			}
+		}
+	}
+	// leases dropped without commands (the owner changed the setting) need no write-ahead
+	settled := false // a lease became final or was dropped: saved at once (see the end)
+	if len(ch.shapes) == 0 && ok.shapes && !maps.Equal(ch.shapeLeases, s.st.Shapes) {
+		s.st.Shapes = ch.shapeLeases
+		s.dirty, settled = true, true
+	}
+	if len(ch.qos) == 0 && ok.qos && !ch.qosLease.Equal(s.st.QoS) {
+		s.st.QoS = ch.qosLease
+		s.dirty, settled = true, true
+	}
+
+	parts := [][]string{ch.profiles, ch.shapes, ch.qos}
+	all := slices.Concat(parts...)
+	if len(all) > 0 {
+		res, err := s.r.Exec(ctx, append(all, "system configuration save"))
+		if err != nil {
+			problems = append(problems, err.Error())
+			ok = applied{}
+		} else {
+			saveErr := firstExecError(res[len(all):])
+			var partOK [3]bool
+			from := 0
+			for k, part := range parts {
+				partOK[k] = saveErr == nil && firstExecError(res[from:from+len(part)]) == nil
+				from += len(part)
+			}
+			ok.profiles = ok.profiles && partOK[0]
+			ok.shapes = ok.shapes && partOK[1]
+			ok.qos = ok.qos && partOK[2]
+			for _, e := range []error{firstExecError(res[:len(all)]), saveErr} {
+				if e != nil {
+					problems = append(problems, e.Error())
+				}
+			}
+			if len(ch.shapes) > 0 && ok.shapes {
+				s.st.Shapes = ch.shapeLeases
+				s.dirty, settled = true, true
+			}
+			if len(ch.qos) > 0 && ok.qos {
+				s.st.QoS = ch.qosLease
+				s.dirty, settled = true, true
+			}
+			if len(problems) == 0 {
+				s.log.Printf("настройки роутера обновлены: %d команд", len(all))
+			}
+		}
+	}
+	if settled {
+		// A pending lease left on disk would make the next start take the owner's later edit for appquota's
+		// unfinished change. Leases change only at window edges and on the owner's edits, so this is rare.
+		if err := s.saveLocked(); err != nil {
+			s.log.Printf("состояние не сохранено: %v", err)
+		}
+	}
+	if len(problems) > 0 {
+		s.status.EnforceError = "изменение настроек роутера: " + strings.Join(problems, "; ")
+		s.log.Print(s.status.EnforceError)
+	}
+	return ok
+}
+
+// pendingShapes are the speed limit leases to save before commands: leases of the touched hosts are marked
+// pending (with the new limit when it changes); the rest are as the plan left them.
+func pendingShapes(old, next map[string]store.ShapeLease, touched map[string]bool) map[string]store.ShapeLease {
+	out := maps.Clone(next)
+	if out == nil {
+		out = map[string]store.ShapeLease{}
+	}
+	for mac := range touched {
+		l, ok := next[mac]
+		if !ok {
+			if l, ok = old[mac]; !ok {
+				continue
+			}
+		}
+		l.Pending = true
+		out[mac] = l
+	}
+	return out
+}
+
+// pendingQoS is the IntelliQoS lease to save before reorder commands: the new one, or the old one while the
+// owner's order is being put back, marked pending.
+func pendingQoS(old, next *store.QoSLease) *store.QoSLease {
+	l := next
+	if l == nil {
+		l = old
+	}
+	l = l.Clone()
+	if l != nil {
+		l.Pending = true
+	}
+	return l
+}
+
+// touchedHosts are the MACs of "[no] ip traffic-shape host <mac> …" commands.
+func touchedHosts(cmds []string) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range cmds {
+		f := strings.Fields(c)
+		for i := 0; i+1 < len(f); i++ {
+			if f[i] == "host" {
+				out[f[i+1]] = true
+			}
+		}
+	}
+	return out
 }
 
 // recordBlocksLocked tracks when each rule was actually blocked, so minutes during a block are not
 // counted (the router keeps seeing dropped retries). In dry-run nothing is blocked.
-func (s *Service) recordBlocksLocked(now time.Time, decisions map[string]policy.Decision, applied bool) {
+// applied tells whether the router holds what the rule's decision asks for.
+func (s *Service) recordBlocksLocked(now time.Time, decisions map[string]policy.Decision, applied func(store.Rule) bool) {
 	m := usage.Minute(now.Unix() / 60)
 	for _, r := range s.cfg.Rules {
 		ivs := s.st.Blocks[r.ID]
 		open := len(ivs) > 0 && ivs[len(ivs)-1].To == 0
-		blocked := decisions[r.ID].Blocked && applied && s.mode == ModeRun
+		ok := applied(r)
+		blocked := decisions[r.ID].Blocked && ok && s.modeLocked() == ModeRun
 		switch {
 		case blocked && !open:
 			s.st.Blocks[r.ID] = append(ivs, store.Interval{From: m})
 			s.dirty = true
-		case !blocked && open && (applied || s.mode != ModeRun):
+		case !blocked && open && (ok || s.modeLocked() != ModeRun):
 			ivs[len(ivs)-1].To = m
 			s.dirty = true
 		}
@@ -564,6 +875,11 @@ func (s *Service) Bonus(rule string, minutes int) error {
 	return s.withOverrides(rule, func(o *store.Overrides) { o.BonusMin = max(0, o.BonusMin+minutes) })
 }
 
+// BonusMB adds megabytes to today's traffic limit of a rule (negative values reduce an earlier bonus, not below zero).
+func (s *Service) BonusMB(rule string, mb int) error {
+	return s.withOverrides(rule, func(o *store.Overrides) { o.BonusMB = max(0, o.BonusMB+mb) })
+}
+
 // BlockNow blocks a rule's targets until the end of the day (cancels "unblock today").
 func (s *Service) BlockNow(rule string) error {
 	return s.withOverrides(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday = true, false })
@@ -587,8 +903,8 @@ func (s *Service) SetPaused(p bool) {
 	s.dirty = true
 }
 
-// Uninstall removes every managed profile (also leftovers found on the router) and stops blocking. The hosts'
-// own profiles were never changed, so nothing else needs restoring. Idempotent.
+// Uninstall removes every managed profile (also leftovers found on the router), puts back the hosts' own speed
+// limits and the owner's IntelliQoS priorities where appquota set its own, and stops enforcing. The hosts' own profiles were never changed. Idempotent.
 func (s *Service) Uninstall(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
 	defer cancel()
@@ -603,17 +919,17 @@ func (s *Service) Uninstall(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("состояние роутера: %w", err)
 	}
-	cmds := enforce.Plan(rs.Filter, nil)
-	if len(cmds) > 0 {
-		res, err := s.r.Exec(ctx, append(cmds, "system configuration save"))
-		if err == nil {
-			err = firstExecError(res)
-		}
-		if err != nil {
-			return fmt.Errorf("удаление профилей: %w", err)
-		}
+	ch := changes{profiles: enforce.Plan(rs.Filter, nil)}
+	ch.shapes, ch.shapeLeases = enforce.PlanShapes(rs.Shapes, nil, s.st.Shapes)
+	ch.qos, ch.qosLease = enforce.PlanQoS(rs.QoS, nil, s.st.QoS)
+	s.status.EnforceError = ""
+	if ok := s.applyLocked(ctx, ch); !ok.profiles || !ok.shapes || !ok.qos {
+		return fmt.Errorf("удаление профилей, лимитов скорости и приоритетов: %s", s.status.EnforceError)
 	}
-	s.log.Printf("удаление: профили appquota удалены (%d команд)", len(cmds))
+	if err := s.saveLocked(); err != nil {
+		return fmt.Errorf("сохранение состояния: %w", err)
+	}
+	s.log.Printf("удаление: профили appquota удалены, лимиты скорости и приоритеты возвращены (%d команд)", len(ch.profiles)+len(ch.shapes)+len(ch.qos))
 	return nil
 }
 
@@ -638,6 +954,15 @@ type Status struct {
 	Pending      []string          `json:"pending_commands,omitempty"` // dry-run: what run mode would execute
 	Events       []Event           `json:"events,omitempty"`
 	Rules        []RuleStatus      `json:"rules"`
+	QoS          []QoSStatus       `json:"qos"` // IntelliQoS schedule entries
+	LAN          LANStatus         `json:"lan"`
+	Publish      PublishStatus     `json:"publish"` // the page on KeenDNS
+}
+
+// LANStatus is the state of the page on the home-network address (config "lan_listen").
+type LANStatus struct {
+	Addr  string `json:"addr,omitempty"`  // address being served
+	Error string `json:"error,omitempty"` // why the configured address is not served
 }
 
 // Event is a notable thing that happened (shown in the UI).
@@ -656,55 +981,97 @@ func appendEvent(ev []Event, at time.Time, text string) []Event {
 
 // RuleStatus is today's state of one rule.
 type RuleStatus struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Group     string          `json:"group"`
-	Enabled   bool            `json:"enabled"`
-	Limit     int             `json:"limit_min"`
-	Used      int             `json:"used_min"`
-	Remaining int             `json:"remaining_min"`
-	Blocked   bool            `json:"blocked"`
-	Reason    policy.Reason   `json:"reason,omitempty"`
-	InWindow  bool            `json:"in_window"`
-	Overrides store.Overrides `json:"overrides"`
-	Hosts     []HostStatus    `json:"hosts"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Group     string `json:"group"`
+	Enabled   bool   `json:"enabled"`
+	Limit     int    `json:"limit_min"`
+	Used      int    `json:"used_min"`
+	Remaining int    `json:"remaining_min"`
+	// HasTimeLimit / HasTrafficLimit tell which of the limits the rule has; usage is reported either way.
+	HasTimeLimit    bool            `json:"has_time_limit"`
+	HasTrafficLimit bool            `json:"has_traffic_limit"`
+	LimitBytes      int64           `json:"limit_bytes"`
+	UsedBytes       int64           `json:"used_bytes"`
+	RemainingBytes  int64           `json:"remaining_bytes"`
+	Blocked         bool            `json:"blocked"`
+	Reason          policy.Reason   `json:"reason,omitempty"`
+	InWindow        bool            `json:"in_window"`
+	Overrides       store.Overrides `json:"overrides"`
+	Hosts           []HostStatus    `json:"hosts"`
+	// Action is "block" or "throttle"; for "throttle" Blocked means the devices are slowed down to Throttle.
+	Action   string          `json:"action"`
+	Throttle *store.Throttle `json:"throttle_kbps,omitempty"`
+}
+
+// QoSStatus is an IntelliQoS schedule entry now: Active while in its windows (and not paused).
+type QoSStatus struct {
+	Category string `json:"category"`
+	Priority int    `json:"priority"`
+	Active   bool   `json:"active"`
+	// Actual is the priority the groupset holds by appquota's order (0 = not set yet). It differs from Priority
+	// when two entries of the same priority are in force at once: they take adjacent places.
+	Actual int `json:"actual,omitempty"`
 }
 
 // HostStatus is one device's share of a rule's usage today.
 type HostStatus struct {
 	MAC     string `json:"mac"`
 	Minutes int    `json:"minutes"`
+	Bytes   int64  `json:"bytes"`
 }
 
 func (s *Service) updateStatusLocked(now time.Time) {
 	date, start, end := usage.Day(now, s.zone)
 	s.status.Today = date
+	s.status.Mode = s.modeLocked()
 	s.status.Paused = s.st.Paused
 	s.status.Uninstalled = s.st.Uninstalled
 	s.status.Warnings = nil
 	if !s.status.ClockSynced {
 		s.status.Warnings = append(s.status.Warnings, "Часы роутера не синхронизированы: учёт приостановлен, блокировки не меняются.")
 	}
-	if !s.status.NTCE.ServiceEnabled {
-		s.status.Warnings = append(s.status.Warnings, "Служба классификации трафика (NTCE) выключена: учёт и блокировки не работают. Включите: service ntce.")
+	switch {
+	case s.status.LastPoll.IsZero():
+	case !s.status.NTCE.ServiceEnabled:
+		s.status.Warnings = append(s.status.Warnings, "Служба классификации трафика (NTCE) выключена: учёт и блокировки не работают. Включите её кнопкой «Включить классификацию» в «Настройках».")
+	case !s.status.NTCE.StatsEnabled:
+		s.status.Warnings = append(s.status.Warnings, "Сбор статистики классификации трафика (NTCE) выключен: время не считается. Включите его кнопкой «Включить классификацию» в «Настройках».")
 	}
 	decisions := s.decisionsLocked(now)
 	rules := make([]RuleStatus, 0, len(s.cfg.Rules))
 	for _, r := range s.cfg.Rules {
 		d := decisions[r.ID]
 		rs := RuleStatus{ID: r.ID, Name: r.Name, Group: r.Group, Enabled: r.Enabled,
-			Limit: d.Limit, Used: d.Used, Remaining: d.Remaining, Blocked: d.Blocked, Reason: d.Reason, InWindow: d.InWindow,
-			Overrides: s.st.Overrides[r.ID].For(date)}
+			Limit: d.Limit, Used: d.Used, Remaining: d.Remaining,
+			HasTimeLimit: d.HasTimeLimit, HasTrafficLimit: d.HasTrafficLimit,
+			LimitBytes: d.LimitBytes, UsedBytes: d.UsedBytes, RemainingBytes: d.RemainingBytes,
+			Blocked: d.Blocked, Reason: d.Reason, InWindow: d.InWindow,
+			Overrides: s.st.Overrides[r.ID].For(date), Action: store.ActionBlock}
+		if r.Throttles() {
+			rs.Action, rs.Throttle = store.ActionThrottle, r.Throttle
+		}
 		if g, ok := s.cfg.GroupByID(r.Group); ok {
 			by := s.st.Ledger.UsedByHost(r.ID, start, end)
+			bytes := s.st.Ledger.UsedBytesByHost(r.ID, start, end)
 			for _, mac := range g.Hosts {
-				rs.Hosts = append(rs.Hosts, HostStatus{MAC: mac, Minutes: by[mac]})
+				rs.Hosts = append(rs.Hosts, HostStatus{MAC: mac, Minutes: by[mac], Bytes: bytes[mac]})
 			}
 		}
 		rules = append(rules, rs)
 	}
 	sort.SliceStable(rules, func(i, j int) bool { return rules[i].Name < rules[j].Name })
 	s.status.Rules = rules
+	want := s.qosWantLocked(now)
+	s.status.QoS = make([]QoSStatus, 0, len(s.cfg.QoS))
+	for _, q := range s.cfg.QoS {
+		_, active := want[q.Category]
+		qs := QoSStatus{Category: q.Category, Priority: q.Priority, Active: active}
+		if l := s.st.QoS; active && l != nil && slices.Contains(l.Placed, q.Category) {
+			qs.Actual = slices.Index(l.Set, q.Category) + 1
+		}
+		s.status.QoS = append(s.status.QoS, qs)
+	}
 }
 
 // Status returns a copy of the current status.
@@ -717,5 +1084,6 @@ func (s *Service) Status() Status {
 	st.Warnings = append([]string(nil), s.status.Warnings...)
 	st.Pending = append([]string(nil), s.status.Pending...)
 	st.Events = append([]Event(nil), s.status.Events...)
+	st.QoS = append([]QoSStatus{}, s.status.QoS...)
 	return st
 }

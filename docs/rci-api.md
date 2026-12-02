@@ -2,6 +2,8 @@
 
 Запросы — `POST /rci/` с JSON-массивом команд; ответ — массив той же длины, в том же порядке.
 С ПК нужна авторизация (`GET /auth` → `X-NDM-Realm`, `X-NDM-Challenge`; `POST /auth {login, password: sha256(challenge + md5(login:realm:password))}`).
+Это схема `x-ndw2-interactive`; пароли, заданные на KeeneticOS 5, проверяются только схемой `x-ndw4-interactive` —
+см. `docs/platform-findings.md`, «Вход в веб-интерфейс роутера».
 Изнутри роутера `http://127.0.0.1:79/rci/` по данным форума — без авторизации (проверить в M1, T1.2 п.1).
 
 Фикстуры: `testdata/rci_*.json` (сняты `tools/capture.ps1`, обезличены).
@@ -37,6 +39,16 @@
 [{"show":{"ntce":{"chart":{"applications":true,"attributes":"sumbytes","detail":1,"items":"28,223"}}}}]
 ```
 Так строит график веб-интерфейс «Монитор трафика». Параметр `mac` игнорируется → для квот по устройствам не подходит.
+
+## Весь трафик хоста (без NTCE)
+
+```json
+[{"show":{"ip":{"hotspot":{"chart":{"items":"02:00:00:00:0a:03","detail":1,"attributes":"sumbytes"}}}}}]
+```
+Ответ: `chart.bar[] = {mac, bars: [{attribute, data: [{t, v}, …]}]}` — 64 точки, новые первыми, `t` — целый аптайм.
+Шаги `detail` 0/1/2/3 — 3/60/180/**1440** с (у NTCE rrd последний — 1350). Хост без данных (незарегистрированный)
+→ `status[]`: `ident: "Hotspot::Account"`, `message: "no data for host \"<mac>\"."` — в журнал не пишется; при
+нескольких MAC в `items` ответ обрывается на таком хосте → одна команда на MAC. Фикстуры: `rci_show_ip_hotspot_chart_*.json`.
 
 ## Прочее
 - `show ip hotspot` — хосты (`mac`, `name`, `hostname`, `ip`, `active`, `rxbytes`, `txbytes` — с загрузки роутера).

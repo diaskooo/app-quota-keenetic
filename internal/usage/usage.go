@@ -57,16 +57,45 @@ func (s *MinuteSet) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// SlotMinutes is the granularity of traffic accounting. Local midnight is always on a 15-minute boundary
+// (every time zone offset is a multiple of 15 minutes), so daily sums stay exact while the state stays small:
+// at most 96 entries per day and series.
+const SlotMinutes = 15
+
+// ByteLog is traffic per 15-minute slot, keyed by the slot's first minute.
+type ByteLog map[Minute]int64
+
+// Add counts n bytes in the slot holding minute m.
+func (b ByteLog) Add(m Minute, n int64) { b[m-((m%SlotMinutes)+SlotMinutes)%SlotMinutes] += n }
+
+// SumIn returns the bytes of slots starting in [from, to).
+func (b ByteLog) SumIn(from, to Minute) int64 {
+	var n int64
+	for m, v := range b {
+		if m >= from && m < to {
+			n += v
+		}
+	}
+	return n
+}
+
 // RebootTolerance is how far the estimated boot time may drift before we assume a reboot.
 const RebootTolerance = 120 // seconds
 
-// Ledger is the persistent usage accounting: active minutes per rule (union over the rule's hosts)
-// and per host, plus per (rule, host) watermarks of the last processed rrd bucket.
+// Ledger is the persistent usage accounting: active minutes per rule (union over the rule's hosts) and per
+// host, traffic per rule (sum over the hosts) and per host, plus per (rule, host) watermarks of the last
+// processed rrd bucket.
 type Ledger struct {
-	BootEpoch  int64                           `json:"boot_epoch"`
+	BootEpoch int64 `json:"boot_epoch"`
+	// Uptime and SeenEpoch are the router uptime and wall time of the last observation: they tell a reboot
+	// from a step of the wall clock (NTP, manual setting), which moves the boot estimate as well.
+	Uptime     float64                         `json:"uptime,omitempty"`
+	SeenEpoch  int64                           `json:"seen_epoch,omitempty"`
 	Watermarks map[string]float64              `json:"watermarks"` // key: rule + "|" + mac -> bucket uptime
 	Rule       map[string]MinuteSet            `json:"rule_minutes"`
 	Host       map[string]map[string]MinuteSet `json:"host_minutes"` // rule -> mac -> minutes
+	RuleBytes  map[string]ByteLog              `json:"rule_bytes,omitempty"`
+	HostBytes  map[string]map[string]ByteLog   `json:"host_bytes,omitempty"` // rule -> mac -> bytes
 }
 
 // NewLedger returns an empty ledger.
@@ -86,20 +115,33 @@ func (l *Ledger) init() {
 	if l.Host == nil {
 		l.Host = map[string]map[string]MinuteSet{}
 	}
+	if l.RuleBytes == nil {
+		l.RuleBytes = map[string]ByteLog{}
+	}
+	if l.HostBytes == nil {
+		l.HostBytes = map[string]map[string]ByteLog{}
+	}
 }
 
 func wmKey(rule, mac string) string { return rule + "|" + mac }
 
-// ObserveBoot records the router boot time (now - uptime). If it moved by more than RebootTolerance,
-// the router rebooted: rrd history and its uptime stamps start over, so all watermarks are dropped.
+// ObserveBoot records the router boot time (now - uptime). If the router rebooted, rrd history and its uptime
+// stamps start over, so all watermarks are dropped. A reboot is when the boot time moved by more than
+// RebootTolerance and either the uptime went back or the router booted after the last observation; otherwise
+// the wall clock was stepped, the uptime stamps stay valid and the watermarks are kept (dropping them would
+// count the last hour's traffic once more).
 func (l *Ledger) ObserveBoot(nowEpoch int64, uptime float64) (rebooted bool) {
 	l.init()
 	boot := nowEpoch - int64(uptime)
+	defer func() { l.Uptime, l.SeenEpoch = uptime, nowEpoch }()
 	if l.BootEpoch != 0 && abs64(boot-l.BootEpoch) <= RebootTolerance {
 		return false
 	}
 	first := l.BootEpoch == 0
 	l.BootEpoch = boot
+	if !first && uptime >= l.Uptime && boot <= l.SeenEpoch {
+		return false // clock step
+	}
 	l.Watermarks = map[string]float64{}
 	return !first
 }
@@ -118,7 +160,8 @@ func DetailFor(watermark, uptimeNow float64) int {
 	}
 	gap := uptimeNow - watermark
 	for _, d := range []int{1, 2} {
-		if gap <= 62*router.StepSeconds(d) {
+		// details 1 and 2 have the same step for every target kind
+		if gap <= 62*router.StepSeconds(router.KindApplication, d) {
 			return d
 		}
 	}
@@ -131,6 +174,8 @@ type Input struct {
 	Rule      string
 	MAC       string
 	Threshold int64 // bytes per minute for a minute to count as active
+	// Kind is the kind of the rule's targets: the bucket width at detail 3 depends on it (router.StepSeconds).
+	Kind      router.TargetKind
 	Detail    int
 	Series    []router.Series
 	UptimeNow float64
@@ -141,8 +186,9 @@ type Input struct {
 }
 
 // Ingest folds closed, not yet processed buckets into the ledger and returns how many minutes were newly
-// added to the rule total. If any series of the batch failed, nothing is ingested and the watermark stays,
-// so the same buckets are retried with complete data on the next poll.
+// added to the rule total. Traffic is counted too, except for the blocked share of a bucket (the router's
+// dropped retries are not usage). If any series of the batch failed, nothing is ingested and the watermark
+// stays, so the same buckets are retried with complete data on the next poll.
 func (l *Ledger) Ingest(in Input) (added int) {
 	l.init()
 	for _, s := range in.Series {
@@ -150,7 +196,7 @@ func (l *Ledger) Ingest(in Input) (added int) {
 			return 0
 		}
 	}
-	step := router.StepSeconds(in.Detail)
+	step := router.StepSeconds(in.Kind, in.Detail)
 	closedLimit := in.UptimeNow - step // a bucket is complete once a full step has passed after its stamp
 	key := wmKey(in.Rule, in.MAC)
 	wm := l.Watermarks[key]
@@ -184,11 +230,9 @@ func (l *Ledger) Ingest(in Input) (added int) {
 			newWM = t
 		}
 		n := activeMinutes(bytes, in.Threshold, stepMin)
-		if n == 0 {
-			continue
-		}
 		epoch := float64(in.NowEpoch) - (in.UptimeNow - t)
 		last := Minute(math.Floor(epoch / 60))
+		l.addBytes(in.Rule, in.MAC, last, unblockedShare(bytes, last, stepMin, in.Blocked))
 		for k := int64(0); k < n; k++ {
 			m := last - Minute(k)
 			if in.Blocked != nil && in.Blocked(m) {
@@ -201,6 +245,40 @@ func (l *Ledger) Ingest(in Input) (added int) {
 	}
 	l.Watermarks[key] = newWM
 	return added
+}
+
+// unblockedShare is the part of a bucket's bytes that fell into minutes when the targets were not blocked
+// (a coarse bucket ending at minute last spans stepMin minutes; its bytes are taken as spread evenly).
+func unblockedShare(bytes int64, last Minute, stepMin int64, blocked func(Minute) bool) int64 {
+	if blocked == nil || bytes <= 0 {
+		return max(bytes, 0)
+	}
+	free := int64(0)
+	for k := int64(0); k < stepMin; k++ {
+		if !blocked(last - Minute(k)) {
+			free++
+		}
+	}
+	return bytes * free / stepMin
+}
+
+func (l *Ledger) addBytes(rule, mac string, m Minute, n int64) {
+	if n <= 0 {
+		return
+	}
+	if l.RuleBytes[rule] == nil {
+		l.RuleBytes[rule] = ByteLog{}
+	}
+	l.RuleBytes[rule].Add(m, n)
+	hosts := l.HostBytes[rule]
+	if hosts == nil {
+		hosts = map[string]ByteLog{}
+		l.HostBytes[rule] = hosts
+	}
+	if hosts[mac] == nil {
+		hosts[mac] = ByteLog{}
+	}
+	hosts[mac].Add(m, n)
 }
 
 // activeMinutes estimates active minutes in a bucket: 1/0 for minute buckets, and for coarse buckets
@@ -253,7 +331,25 @@ func (l *Ledger) UsedByHost(rule string, from, to Minute) map[string]int {
 	return out
 }
 
-// Prune drops minutes before the given minute.
+// UsedBytes returns the rule's traffic in [from, to) (both on slot boundaries, such as local days).
+func (l *Ledger) UsedBytes(rule string, from, to Minute) int64 {
+	l.init()
+	return l.RuleBytes[rule].SumIn(from, to)
+}
+
+// UsedBytesByHost returns per-host traffic of a rule in [from, to).
+func (l *Ledger) UsedBytesByHost(rule string, from, to Minute) map[string]int64 {
+	l.init()
+	out := map[string]int64{}
+	for mac, b := range l.HostBytes[rule] {
+		if n := b.SumIn(from, to); n > 0 {
+			out[mac] = n
+		}
+	}
+	return out
+}
+
+// Prune drops minutes and traffic before the given minute.
 func (l *Ledger) Prune(before Minute) {
 	l.init()
 	prune := func(s MinuteSet) {
@@ -269,6 +365,21 @@ func (l *Ledger) Prune(before Minute) {
 	for _, hosts := range l.Host {
 		for _, s := range hosts {
 			prune(s)
+		}
+	}
+	pruneBytes := func(b ByteLog) {
+		for m := range b {
+			if m < before {
+				delete(b, m)
+			}
+		}
+	}
+	for _, b := range l.RuleBytes {
+		pruneBytes(b)
+	}
+	for _, hosts := range l.HostBytes {
+		for _, b := range hosts {
+			pruneBytes(b)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -34,6 +35,7 @@ const RequestHeader = "X-AQ-Request"
 type Controller interface {
 	Status() service.Status
 	Bonus(rule string, minutes int) error
+	BonusMB(rule string, mb int) error
 	BlockNow(rule string) error
 	UnblockToday(rule string) error
 	ResetOverrides(rule string) error
@@ -41,27 +43,47 @@ type Controller interface {
 	Apply(ctx context.Context) error
 	Uninstall(ctx context.Context) error
 	Wake()
+	// Login checks a Keenetic user's password (router.ErrBadCredentials when it is wrong).
+	Login(ctx context.Context, login, password string) error
 
 	Config() (*store.Config, string)
 	UpdateConfig(raw []byte, ifRevision string) (string, error)
 	Hosts(ctx context.Context) ([]service.HostInfo, error)
-	Catalog(ctx context.Context, q string, limit int) ([]router.CatalogItem, error)
+	Catalog(ctx context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error)
 	History(days int) (service.History, error)
+	// Journal is the log of rules and IntelliQoS schedule entries coming into force and lifted (last 7 days).
+	Journal() service.Journal
 	Traffic(ctx context.Context, q service.TrafficQuery) (service.Traffic, error)
+	LANAddrs() ([]service.LANAddr, error)
+	// EnableNTCE switches the traffic classifier and its statistics collector on.
+	EnableNTCE(ctx context.Context) error
+	// SetPublish publishes the page on KeenDNS (the router's reverse proxy) or removes the publication.
+	SetPublish(ctx context.Context, on bool) error
 }
 
-// NewHandler returns the HTTP API.
-func NewHandler(c Controller) http.Handler {
+// NewHandler returns the HTTP API and the page. Every /api/ path except login and health needs a session.
+func NewHandler(c Controller, now func() time.Time) http.Handler {
+	auth := newSessions(now)
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/login", auth.handleLogin(c))
+	mux.HandleFunc("POST /api/logout", auth.handleLogout)
+	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
+		login, _ := auth.lookup(r)
+		writeJSON(w, http.StatusOK, map[string]string{"login": login})
+	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, c.Status())
 	})
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		st := c.Status()
-		ok := st.LastError == "" && st.EnforceError == "" && st.NTCE.ServiceEnabled && st.ClockSynced && time.Since(st.LastPoll) < 15*time.Minute
+		ok := st.LastError == "" && st.EnforceError == "" && st.NTCE.ServiceEnabled && st.ClockSynced && now().Sub(st.LastPoll) < 15*time.Minute
 		code := http.StatusOK
 		if !ok {
 			code = http.StatusServiceUnavailable
+		}
+		if _, signedIn := auth.lookup(r); !signedIn {
+			writeJSON(w, code, map[string]any{"ok": ok}) // the details are for signed-in users only
+			return
 		}
 		writeJSON(w, code, map[string]any{"ok": ok, "last_poll": st.LastPoll, "last_error": st.LastError,
 			"enforce_error": st.EnforceError, "warnings": st.Warnings})
@@ -88,11 +110,22 @@ func NewHandler(c Controller) http.Handler {
 			applyAndRespond(w, r, c)
 		}
 	}
+	// bonus: {"minutes": n} extends today's time limit, {"mb": n} today's traffic limit
 	mux.HandleFunc("POST /api/rules/{id}/bonus", ruleAction(func(rule string, body []byte) error {
 		var req struct {
 			Minutes int `json:"minutes"`
+			MB      int `json:"mb"`
 		}
-		if err := json.Unmarshal(body, &req); err != nil || req.Minutes == 0 || req.Minutes < -600 || req.Minutes > 600 {
+		if err := json.Unmarshal(body, &req); err != nil || (req.Minutes == 0) == (req.MB == 0) {
+			return errBadRequestf(`ожидается {"minutes": n} или {"mb": n}`)
+		}
+		if req.MB != 0 {
+			if req.MB < -102400 || req.MB > 102400 {
+				return errBadRequestf("mb: целое число от -102400 до 102400, не 0")
+			}
+			return c.BonusMB(rule, req.MB)
+		}
+		if req.Minutes < -600 || req.Minutes > 600 {
 			return errBadRequestf("minutes: целое число от -600 до 600, не 0")
 		}
 		return c.Bonus(rule, req.Minutes)
@@ -161,7 +194,16 @@ func NewHandler(c Controller) http.Handler {
 		writeJSON(w, http.StatusOK, hosts)
 	})
 	mux.HandleFunc("GET /api/catalog", func(w http.ResponseWriter, r *http.Request) {
-		items, err := c.Catalog(r.Context(), r.URL.Query().Get("q"), intParam(r, "limit", 30, 1, 200))
+		kind := router.TargetKind(r.URL.Query().Get("kind"))
+		if kind != "" && kind != router.KindApplication && kind != router.KindGroup {
+			writeError(w, http.StatusBadRequest, "kind: application или group")
+			return
+		}
+		limit := 30 // applications: a search shows the best matches
+		if kind == router.KindGroup || r.URL.Query().Get("q") == "" {
+			limit = 200 // categories (52): all of them
+		}
+		items, err := c.Catalog(r.Context(), r.URL.Query().Get("q"), kind, intParam(r, "limit", limit, 1, 200))
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
@@ -179,6 +221,9 @@ func NewHandler(c Controller) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, h)
 	})
+	mux.HandleFunc("GET /api/journal", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, c.Journal())
+	})
 	mux.HandleFunc("GET /api/traffic", func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Query()
 		q := service.TrafficQuery{MAC: p.Get("mac"), By: orDefault(p.Get("by"), service.ByApp), Range: orDefault(p.Get("range"), "3h")}
@@ -194,6 +239,14 @@ func NewHandler(c Controller) http.Handler {
 			}
 			q.App = n
 		}
+		if g := p.Get("group"); g != "" {
+			n, err := strconv.Atoi(g)
+			if err != nil || n <= 0 {
+				writeError(w, http.StatusBadRequest, "group: ожидается id категории")
+				return
+			}
+			q.Group = n
+		}
 		t, err := c.Traffic(r.Context(), q)
 		switch {
 		case errors.Is(err, service.ErrBadTrafficQuery):
@@ -204,9 +257,19 @@ func NewHandler(c Controller) http.Handler {
 			writeJSON(w, http.StatusOK, t)
 		}
 	})
+	mux.HandleFunc("GET /api/lan-addrs", func(w http.ResponseWriter, r *http.Request) {
+		addrs, err := c.LANAddrs()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, addrs)
+	})
 	mux.HandleFunc("GET /api/diag", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, diagnostics())
 	})
+
+	setupRoutes(mux, c)
 
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "нет такого метода API")
@@ -230,10 +293,17 @@ func NewHandler(c Controller) http.Handler {
 				http.Redirect(w, r, "/", http.StatusFound)
 				return
 			}
+			if strings.HasPrefix(name, "fonts/") {
+				// fonts never change under the same name: no point fetching ~60 KB again on every page load
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				if strings.HasSuffix(name, ".woff2") {
+					w.Header().Set("Content-Type", "font/woff2") // not in Go's built-in MIME table
+				}
+			}
 		}
 		files.ServeHTTP(w, r)
 	})
-	return guard(mux)
+	return guard(auth.require(mux))
 }
 
 // swVersionMark in ui/sw.js is replaced with a hash of the UI files, so every build that changes the page
@@ -300,6 +370,28 @@ type badRequest struct{ msg string }
 
 func (e *badRequest) Error() string   { return e.msg }
 func (e *badRequest) Is(t error) bool { return t == errBadRequest }
+
+// RequireHost serves only requests addressed to addr ("ip:port", or the bare ip when the port is 80). It wraps
+// the handler on the home-network address: that listener has no Keenetic login in front of it, and a site the
+// victim opens could otherwise point its own name at the router's IP (DNS rebinding) and call the API as a
+// same-origin page. Such requests carry the attacker's name in Host and get 421.
+func RequireHost(next http.Handler, addr string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hostMatches(r.Host, addr) {
+			writeError(w, http.StatusMisdirectedRequest, "откройте страницу по адресу http://"+addr)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func hostMatches(host, addr string) bool {
+	if strings.EqualFold(host, addr) {
+		return true
+	}
+	ip, port, err := net.SplitHostPort(addr)
+	return err == nil && port == "80" && strings.EqualFold(host, ip)
+}
 
 // guard applies security headers and CSRF protection.
 func guard(next http.Handler) http.Handler {

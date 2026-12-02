@@ -36,10 +36,13 @@ const (
 // ErrBadTrafficQuery wraps invalid traffic query parameters.
 var ErrBadTrafficQuery = errors.New("неверный запрос трафика")
 
-// TrafficQuery selects what the traffic chart shows. Empty MAC = all devices, App 0 = all applications.
+// TrafficQuery selects what the traffic chart shows. Empty MAC = all devices, App 0 = all applications,
+// Group 0 = all categories. Group narrows applications to those of the category (by the catalog) and, in the
+// breakdown by category, selects that one category.
 type TrafficQuery struct {
 	MAC   string
 	App   int
+	Group int
 	By    string
 	Range string
 }
@@ -53,11 +56,12 @@ type TrafficSeries struct {
 	Values []int64 `json:"values"`
 }
 
-// TrafficOption is a choice for the device or application filter.
+// TrafficOption is a choice for the device, application or category filter.
 type TrafficOption struct {
-	ID   string `json:"id"` // MAC or application id
-	Name string `json:"name"`
-	Sub  string `json:"sub,omitempty"`
+	ID    string `json:"id"` // MAC, application or category id
+	Name  string `json:"name"`
+	Sub   string `json:"sub,omitempty"`
+	Group string `json:"group,omitempty"` // application: its category id, when the catalog is available
 }
 
 // Traffic is the chart data: bins of Step seconds starting at Start (unix seconds), the last one still filling.
@@ -71,6 +75,7 @@ type Traffic struct {
 	Series    []TrafficSeries `json:"series"`
 	Hosts     []TrafficOption `json:"hosts"`
 	Apps      []TrafficOption `json:"apps"`
+	Groups    []TrafficOption `json:"groups"`
 	Truncated bool            `json:"truncated,omitempty"` // too many pairs: the least recently active were skipped
 	Failed    int             `json:"failed,omitempty"`    // rrd queries that failed (their traffic is missing)
 	// Rows is the traffic of every (device, application or group) pair, largest first.
@@ -123,11 +128,11 @@ func (s *Service) Traffic(ctx context.Context, q TrafficQuery) (Traffic, error) 
 	if !rs.Synced {
 		return Traffic{}, errors.New("часы роутера ещё не синхронизированы — время трафика неизвестно")
 	}
-	step := router.StepSeconds(detail)
+	step := router.StepSeconds(router.KindApplication, detail) // NTCE rrd
 	stepS := int64(step)
 	end := (now.Unix()/stepS + 1) * stepS // the bin holding "now" is the last one
 	out := Traffic{Range: q.Range, By: q.By, Step: int(stepS), Start: end - trafficBins*stepS, Now: now.Unix(),
-		Series: []TrafficSeries{}, Hosts: []TrafficOption{}, Apps: []TrafficOption{}, Rows: []TrafficRow{}}
+		Series: []TrafficSeries{}, Hosts: []TrafficOption{}, Apps: []TrafficOption{}, Groups: []TrafficOption{}, Rows: []TrafficRow{}}
 
 	kind := router.KindApplication
 	if q.By == ByGroup {
@@ -148,10 +153,14 @@ func (s *Service) Traffic(ctx context.Context, q TrafficQuery) (Traffic, error) 
 		}
 	}
 
-	// filter options come from all application pairs, independent of the current filter
-	hostOpt, appOpt := map[string]bool{}, map[int]bool{}
+	// filter options come from all pairs, independent of the current filter
+	hostOpt, appOpt, groupOpt := map[string]bool{}, map[int]bool{}, map[int]bool{}
 	for _, p := range pairs {
-		if p.t.Kind != router.KindApplication {
+		if p.t.Kind == router.KindGroup {
+			if !groupOpt[p.t.ID] {
+				groupOpt[p.t.ID] = true
+				out.Groups = append(out.Groups, TrafficOption{ID: strconv.Itoa(p.t.ID), Name: names.of(p.t).name})
+			}
 			continue
 		}
 		if !hostOpt[p.mac] {
@@ -161,7 +170,11 @@ func (s *Service) Traffic(ctx context.Context, q TrafficQuery) (Traffic, error) 
 		if !appOpt[p.t.ID] {
 			appOpt[p.t.ID] = true
 			n := names.of(p.t)
-			out.Apps = append(out.Apps, TrafficOption{ID: strconv.Itoa(p.t.ID), Name: n.name, Sub: n.sub})
+			opt := TrafficOption{ID: strconv.Itoa(p.t.ID), Name: n.name, Sub: n.sub}
+			if n.group != 0 {
+				opt.Group = strconv.Itoa(n.group)
+			}
+			out.Apps = append(out.Apps, opt)
 		}
 	}
 	byName := func(o []TrafficOption) {
@@ -169,10 +182,21 @@ func (s *Service) Traffic(ctx context.Context, q TrafficQuery) (Traffic, error) 
 	}
 	byName(out.Hosts)
 	byName(out.Apps)
+	byName(out.Groups)
 
+	inGroup := func(t router.Target) bool {
+		switch {
+		case q.Group == 0:
+			return true
+		case t.Kind == router.KindGroup:
+			return t.ID == q.Group
+		default:
+			return names.of(t).group == q.Group
+		}
+	}
 	var sel []trafficPair
 	for _, p := range pairs {
-		if p.t.Kind != kind || (q.MAC != "" && p.mac != q.MAC) || (q.App != 0 && p.t.ID != q.App) {
+		if p.t.Kind != kind || (q.MAC != "" && p.mac != q.MAC) || (q.App != 0 && p.t.ID != q.App) || !inGroup(p.t) {
 			continue
 		}
 		sel = append(sel, p)
@@ -322,7 +346,10 @@ func parseTargetKey(k string) (router.Target, bool) {
 	return router.Target{Kind: router.TargetKind(kind), ID: n}, true
 }
 
-type itemName struct{ name, sub string }
+type itemName struct {
+	name, sub string
+	group     int // application: catalog category id
+}
 
 type trafficNameIndex map[router.Target]itemName
 
@@ -348,7 +375,7 @@ func (s *Service) trafficNames(ctx context.Context, want map[router.Target]bool)
 	for _, it := range items {
 		t := router.Target{Kind: it.Kind, ID: it.ID}
 		if want[t] {
-			out[t] = itemName{name: displayName(it), sub: it.Group}
+			out[t] = itemName{name: displayName(it), sub: it.Group, group: it.GroupID}
 		}
 	}
 	return out

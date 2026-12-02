@@ -173,6 +173,33 @@ func TestIngestCoarseBucketsEstimateMinutes(t *testing.T) {
 	}
 }
 
+func TestIngestHostChartCoarseStep(t *testing.T) {
+	// the per-host chart has 1440 s buckets at detail 3 (NTCE: 1350 s): a bucket 1400 s old is still open
+	host := router.Target{Kind: router.KindHost}
+	mk := func() router.Series {
+		s := router.Series{Query: router.Query{MAC: mac1, Target: host, Detail: 3}}
+		s.Points = []router.Point{{Uptime: 10000, Bytes: 24 * 1_000_000}, {Uptime: 8560, Bytes: 48 * 1_000_000}}
+		return s
+	}
+	l := NewLedger()
+	l.Ingest(Input{Rule: "all", MAC: mac1, Threshold: thr, Kind: router.KindHost, Detail: 3, Series: []router.Series{mk()},
+		UptimeNow: 11400, NowEpoch: boot + 11400})
+	var got int64
+	for _, n := range l.RuleBytes["all"] {
+		got += n
+	}
+	if got != 48*1_000_000 {
+		t.Errorf("bytes = %d, want only the closed bucket (48 MB)", got)
+	}
+	if wm := l.Watermark("all", mac1); wm != 8560 {
+		t.Errorf("watermark = %v, want 8560", wm)
+	}
+	// a closed 1440 s bucket spreads over 24 minutes
+	if n := len(l.Rule["all"]); n != 24 {
+		t.Errorf("active minutes = %d, want 24", n)
+	}
+}
+
 func TestDetailFor(t *testing.T) {
 	tests := []struct {
 		wm, up float64
@@ -215,6 +242,35 @@ func TestObserveBootResetsWatermarksOnlyOnReboot(t *testing.T) {
 	}
 }
 
+func TestObserveBootClockStepKeepsWatermarks(t *testing.T) {
+	// a step forward longer than the uptime looks like a reboot after a long stop (both: the router "booted" after
+	// the last observation); counting starts only after NTP sync, so such steps are not expected
+	for _, step := range []int64{600, -600, -3 * 3600} {
+		l := NewLedger()
+		l.ObserveBoot(boot+1000, 1000)
+		l.Ingest(in(mac1, 1000, series(mac1, yt, 900, 4_000_000)))
+		bytes := l.UsedBytes("youtube", 0, minuteAt(1_000_000))
+		// 60 s later the wall clock is stepped (NTP): the boot estimate moves, the uptime does not go back
+		if l.ObserveBoot(boot+1060+step, 1060) {
+			t.Errorf("step %d: clock step reported as reboot", step)
+		}
+		// the same rrd answer again must not be counted twice
+		l.Ingest(in(mac1, 1060, series(mac1, yt, 900, 4_000_000)))
+		if got := l.UsedBytes("youtube", 0, minuteAt(1_000_000)); got != bytes {
+			t.Errorf("step %d: bytes %d after the step, want %d", step, got, bytes)
+		}
+	}
+}
+
+func TestObserveBootRebootAfterLongStop(t *testing.T) {
+	// the service was stopped, the router rebooted and ran longer than before: still a reboot
+	l := NewLedger()
+	l.ObserveBoot(boot+1000, 1000)
+	if !l.ObserveBoot(boot+100_000, 5000) {
+		t.Error("reboot not detected")
+	}
+}
+
 func TestPruneAndJSONRoundTrip(t *testing.T) {
 	l := NewLedger()
 	l.Ingest(in(mac1, 700, series(mac1, yt, 600, 4_000_000, 4_000_000, 4_000_000)))
@@ -232,5 +288,78 @@ func TestPruneAndJSONRoundTrip(t *testing.T) {
 	}
 	if back.Used("youtube", 0, minuteAt(1_000_000)) != 2 || back.Watermark("youtube", mac1) != 600 || back.BootEpoch != l.BootEpoch {
 		t.Errorf("round trip mismatch: %s", raw)
+	}
+}
+
+func TestIngestCountsTrafficOfEveryClosedBucket(t *testing.T) {
+	l := NewLedger()
+	// bytes count even below the activity threshold; the open bucket (600) waits; a second host adds up
+	l.Ingest(in(mac1, 630, series(mac1, yt, 600, 9_000, 4_000_000, 100_000), series(mac1, ytKids, 600, 0, 1_000)))
+	l.Ingest(in(mac2, 630, series(mac2, yt, 600, 0, 50_000)))
+	day := minuteAt(0) - minuteAt(0)%SlotMinutes
+	if got := l.UsedBytes("youtube", day, day+1440); got != 4_151_000 {
+		t.Errorf("rule bytes = %d, want 4151000", got)
+	}
+	if got := l.UsedBytesByHost("youtube", day, day+1440); got[mac1] != 4_101_000 || got[mac2] != 50_000 {
+		t.Errorf("host bytes = %v", got)
+	}
+	// idempotent: the same buckets again add nothing
+	l.Ingest(in(mac1, 630, series(mac1, yt, 600, 9_000, 4_000_000, 100_000)))
+	if got := l.UsedBytes("youtube", day, day+1440); got != 4_151_000 {
+		t.Errorf("after re-ingest = %d, want unchanged", got)
+	}
+}
+
+func TestIngestSkipsTrafficWhileBlocked(t *testing.T) {
+	l := NewLedger()
+	blockedAt := minuteAt(540)
+	input := in(mac1, 630, series(mac1, yt, 600, 0, 1_000_000, 2_000_000))
+	input.Blocked = func(m Minute) bool { return m == blockedAt }
+	l.Ingest(input)
+	day := minuteAt(0) - minuteAt(0)%SlotMinutes
+	if got := l.UsedBytes("youtube", day, day+1440); got != 2_000_000 {
+		t.Errorf("bytes = %d, want 2000000 (the blocked minute's 1000000 are retries, not usage)", got)
+	}
+}
+
+func TestUnblockedShareOfCoarseBucket(t *testing.T) {
+	blocked := func(m Minute) bool { return m >= 100 && m < 102 } // 2 of the 3 minutes ending at 102
+	if got := unblockedShare(3_000, 102, 3, blocked); got != 1_000 {
+		t.Errorf("share = %d, want 1000", got)
+	}
+	if got := unblockedShare(3_000, 102, 3, nil); got != 3_000 {
+		t.Errorf("no blocks: %d", got)
+	}
+}
+
+func TestByteLogSlotsAndPrune(t *testing.T) {
+	l := NewLedger()
+	l.addBytes("r", mac1, 1000, 5)  // slot 990
+	l.addBytes("r", mac1, 1004, 7)  // slot 990
+	l.addBytes("r", mac1, 1005, 11) // slot 1005
+	if got := l.RuleBytes["r"]; len(got) != 2 || got[990] != 12 || got[1005] != 11 {
+		t.Fatalf("slots = %v", got)
+	}
+	if got := l.UsedBytes("r", 1005, 2000); got != 11 {
+		t.Errorf("from the slot boundary: %d, want 11", got)
+	}
+	l.Prune(1005)
+	if got := l.UsedBytes("r", 0, 2000); got != 11 {
+		t.Errorf("after prune: %d, want 11", got)
+	}
+	if got := l.UsedBytesByHost("r", 0, 2000); got[mac1] != 11 {
+		t.Errorf("host after prune: %v", got)
+	}
+	// round trip through JSON (the state file)
+	raw, err := json.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := &Ledger{}
+	if err := json.Unmarshal(raw, back); err != nil {
+		t.Fatal(err)
+	}
+	if got := back.UsedBytes("r", 0, 2000); got != 11 {
+		t.Errorf("after JSON: %d", got)
 	}
 }

@@ -10,7 +10,7 @@
   pwsh ./build.ps1 vet
   pwsh ./build.ps1 build                  # dist/<arch>/appquota для всех архитектур
   pwsh ./build.ps1 build -Arch aarch64
-  pwsh ./build.ps1 package                # dist/appquota-<arch>.tar.gz для релиза
+  pwsh ./build.ps1 package                # архивы, пакеты .ipk и SHA256SUMS для релиза в dist/
   pwsh ./build.ps1 deploy -Router 192.168.1.1   # архитектура определяется по `uname -m` на роутере
 #>
 param(
@@ -84,7 +84,7 @@ function Build-Router([string]$arch) {
   Write-Host "$($t.Name) — OK"
 }
 
-# Release archive per architecture: appquota/{appquota, S99appquota, install.sh, uninstall.sh, config.example.json, LICENSE}.
+# Release archive per architecture: appquota/{appquota, install.sh, uninstall.sh, config.example.json, LICENSE}.
 # Entware package architecture (opkg print-architecture) per build target.
 $IpkArch = @{ mipsel = 'mipsel-3.4'; aarch64 = 'aarch64-3.10' }
 
@@ -104,19 +104,23 @@ function Get-PkgVersion {
 
 # New-TarGz writes a gzip'ed ustar archive. Modes and root ownership are set explicitly (Windows has no
 # Unix permissions), the timestamp is fixed: the same sources give the same bytes.
-# Entry: @{ Name = './opt/...'; Dir = $true } or @{ Name; Mode = 0x1ED; Bytes = [byte[]] }.
+# Entry: @{ Name = './opt/...'; Dir = $true }, @{ Name; Link = '../../sbin/appquota' } (symbolic link)
+# or @{ Name; Mode = 0x1ED; Bytes = [byte[]] }.
 function New-TarGz([string]$path, [object[]]$entries, [DateTimeOffset]$mtime) {
   $fs = [IO.File]::Create($path)
   $gz = [IO.Compression.GZipStream]::new($fs, [IO.Compression.CompressionLevel]::SmallestSize)
   $tw = [System.Formats.Tar.TarWriter]::new($gz, [System.Formats.Tar.TarEntryFormat]::Ustar, $false)
   try {
     foreach ($e in $entries) {
-      $type = if ($e.Dir) { [System.Formats.Tar.TarEntryType]::Directory } else { [System.Formats.Tar.TarEntryType]::RegularFile }
+      $type = if ($e.Dir) { [System.Formats.Tar.TarEntryType]::Directory }
+              elseif ($e.Link) { [System.Formats.Tar.TarEntryType]::SymbolicLink }
+              else { [System.Formats.Tar.TarEntryType]::RegularFile }
       $te = [System.Formats.Tar.UstarTarEntry]::new($type, $e.Name)
-      $te.Mode = [IO.UnixFileMode]$(if ($e.Dir) { 0x1ED } else { $e.Mode })
+      $te.Mode = [IO.UnixFileMode]$(if ($e.Dir) { 0x1ED } elseif ($e.Link) { 0x1FF } else { $e.Mode })
+      if ($e.Link) { $te.LinkName = $e.Link }
       $te.Uid = 0; $te.Gid = 0; $te.UserName = 'root'; $te.GroupName = 'root'
       $te.ModificationTime = $mtime
-      if (-not $e.Dir) { $te.DataStream = [IO.MemoryStream]::new([byte[]]$e.Bytes) }
+      if (-not $e.Dir -and -not $e.Link) { $te.DataStream = [IO.MemoryStream]::new([byte[]]$e.Bytes) }
       $tw.WriteEntry($te)
     }
   } finally { $tw.Dispose(); $gz.Dispose(); $fs.Dispose() }
@@ -137,13 +141,14 @@ function Build-Ipk([string]$arch) {
   $bin = [IO.File]::ReadAllBytes((Resolve-Path "dist/$arch/appquota"))
   $files = @(
     @{ Name = './opt/sbin/appquota'; Mode = 0x1ED; Bytes = $bin }
-    @{ Name = './opt/etc/init.d/S99appquota'; Mode = 0x1ED; Bytes = (Get-LfBytes deploy/S99appquota) }
     @{ Name = './opt/share/appquota/config.example.json'; Mode = 0x1A4; Bytes = (Get-LfBytes deploy/config.example.json) }
     @{ Name = './opt/share/appquota/LICENSE'; Mode = 0x1A4; Bytes = (Get-LfBytes LICENSE) }
   )
+  # the init entry is the binary itself (cmd/appquota/initd.go)
+  $link = @{ Name = './opt/etc/init.d/S99appquota'; Link = '../../sbin/appquota' }
   $dirs = './', './opt/', './opt/sbin/', './opt/etc/', './opt/etc/init.d/', './opt/share/', './opt/share/appquota/' |
     ForEach-Object { @{ Name = $_; Dir = $true } }
-  New-TarGz "$stage/data.tar.gz" (@($dirs) + $files) $mtime
+  New-TarGz "$stage/data.tar.gz" (@($dirs) + $files + $link) $mtime
 
   $size = ($files | ForEach-Object { $_.Bytes.Length } | Measure-Object -Sum).Sum
   $control = @"
@@ -181,12 +186,39 @@ function Build-Package([string]$arch) {
   $stage = Join-Path 'dist' "pkg-$arch"
   Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
   $dir = New-Item -ItemType Directory -Force (Join-Path $stage 'appquota')
-  Copy-Item "dist/$arch/appquota", deploy/S99appquota, deploy/install.sh, deploy/uninstall.sh, deploy/config.example.json, LICENSE $dir
+  Copy-Item "dist/$arch/appquota", deploy/install.sh, deploy/uninstall.sh, deploy/config.example.json, LICENSE $dir
   $archive = "dist/appquota-$arch.tar.gz"
   Invoke-Checked "tar $arch" { tar -czf $archive -C $stage appquota }
   Remove-Item -Recurse -Force $stage
   Write-Host ("{0}: {1:N2} МБ" -f $archive, ((Get-Item $archive).Length / 1MB))
   Build-Ipk $arch
+  Build-Opt $arch
+}
+
+# Build-Opt makes dist/appquota-<arch>-opt.tar.gz: a tree relative to /opt, as the Entware installer is laid out,
+# for installing from the router's web panel without Entware ("opkg disk storage:/ <URL>" unpacks it into /opt
+# and the router starts /opt/etc/init.d/* — here the binary itself). No config: the service creates one, so
+# unpacking it again over an installation only replaces the binary.
+function Build-Opt([string]$arch) {
+  $ts = git log -1 --format=%ct 2>$null
+  $mtime = [DateTimeOffset]::FromUnixTimeSeconds($(if ($ts) { [long]$ts } else { 0 }))
+  $dirs = 'sbin/', 'etc/', 'etc/init.d/', 'share/', 'share/appquota/' | ForEach-Object { @{ Name = $_; Dir = $true } }
+  $out = "dist/appquota-$arch-opt.tar.gz"
+  New-TarGz $out (@($dirs) + @(
+      @{ Name = 'sbin/appquota'; Mode = 0x1ED; Bytes = [IO.File]::ReadAllBytes((Resolve-Path "dist/$arch/appquota")) }
+      @{ Name = 'etc/init.d/S99appquota'; Link = '../../sbin/appquota' }
+      @{ Name = 'share/appquota/config.example.json'; Mode = 0x1A4; Bytes = (Get-LfBytes deploy/config.example.json) }
+      @{ Name = 'share/appquota/LICENSE'; Mode = 0x1A4; Bytes = (Get-LfBytes LICENSE) }
+    )) $mtime
+  Write-Host ("{0}: {1:N2} МБ" -f $out, ((Get-Item $out).Length / 1MB))
+}
+
+# SHA256SUMS lists every release file; the update from the page checks the downloaded archive against it.
+function Write-Sums {
+  $lines = Get-ChildItem dist -File | Where-Object { $_.Name -like 'appquota-*.tar.gz' -or $_.Name -like 'appquota-*.ipk' } |
+    Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower(), $_.Name }
+  [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS'), (($lines -join "`n") + "`n"))
+  Write-Host "dist/SHA256SUMS: $($lines.Count) файлов"
 }
 
 function Deploy-Router {
@@ -203,14 +235,19 @@ function Deploy-Router {
   # overwriting a running binary fails with "Text file busy".
   Invoke-Checked 'scp' { scp -O -P $SshPort "dist/$arch/appquota" "root@${Router}:$RemotePath.new" }
   $init = '/opt/etc/init.d/S99appquota'
-  Invoke-Checked 'install' { ssh -p $SshPort "root@$Router" "chmod +x $RemotePath.new && ([ -x $init ] && $init stop || true) && mv $RemotePath.new $RemotePath && ([ -x $init ] && $init start || true) && $RemotePath version" }
+  # an init entry of 0.1.x is a shell script with MODE= in it: the mode moves into the config, the entry
+  # becomes a link to the binary (as install.sh does)
+  $cmd = "chmod +x $RemotePath.new && ([ -e $init ] && $init stop || true) && mv $RemotePath.new $RemotePath" +
+    " && if [ -f $init ] && [ ! -L $init ] && grep -q '^MODE=run' $init; then $RemotePath mode run -if-unset; fi" +
+    " && ln -sf ../../sbin/appquota $init && $init start && $RemotePath version"
+  Invoke-Checked 'install' { ssh -p $SshPort "root@$Router" $cmd }
 }
 
 switch ($Target) {
   'vet'     { Test-Vet }
   'test'    { Test-Unit }
   'build'   { Get-Arches $Arch | ForEach-Object { Build-Router $_ } }
-  'package' { Get-Arches $Arch | ForEach-Object { Build-Package $_ } }
+  'package' { Get-Arches $Arch | ForEach-Object { Build-Package $_ }; Write-Sums }
   'deploy'  { Deploy-Router }
   'all'     { Test-Vet; Test-Unit; Get-Arches $Arch | ForEach-Object { Build-Router $_ } }
 }

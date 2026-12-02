@@ -28,12 +28,27 @@ type fakeCtl struct {
 	gotRaw    string
 	gotRev    string
 	catQ      string
+	catKind   router.TargetKind
 	catLimit  int
 	histDays  int
 	trafficQ  service.TrafficQuery
+	loginErr  error
+	setupErr  error
 }
 
 func (f *fakeCtl) Wake() { f.calls = append(f.calls, "wake") }
+func (f *fakeCtl) Login(ctx context.Context, login, password string) error {
+	if f.loginErr != nil {
+		return f.loginErr
+	}
+	if login == "vpn-user" && password == "s3cret" {
+		return service.ErrNoWebAccess
+	}
+	if login != "parent" || password != "s3cret" {
+		return router.ErrBadCredentials
+	}
+	return nil
+}
 func (f *fakeCtl) Config() (*store.Config, string) {
 	return &store.Config{Version: 1, PollIntervalSec: 300}, "rev1"
 }
@@ -48,13 +63,18 @@ func (f *fakeCtl) UpdateConfig(raw []byte, rev string) (string, error) {
 func (f *fakeCtl) Hosts(ctx context.Context) ([]service.HostInfo, error) {
 	return []service.HostInfo{{Host: router.Host{MAC: "02:00:00:00:0a:01", Name: "<b>TAB</b>", Active: true}, Known: true, Random: true}}, nil
 }
-func (f *fakeCtl) Catalog(ctx context.Context, q string, limit int) ([]router.CatalogItem, error) {
-	f.catQ, f.catLimit = q, limit
+func (f *fakeCtl) Catalog(ctx context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error) {
+	f.catQ, f.catKind, f.catLimit = q, kind, limit
 	return nil, nil
 }
 func (f *fakeCtl) History(days int) (service.History, error) {
 	f.histDays = days
 	return service.History{Days: []store.DayRecord{}}, nil
+}
+
+func (f *fakeCtl) Journal() service.Journal {
+	return service.Journal{Days: store.JournalDays, Entries: []store.JournalEntry{
+		{At: 1764565200, Kind: store.JournalRule, Event: store.JournalOn, Rule: "youtube", Name: "<b>YT</b>", Reason: "limit"}}}
 }
 
 func (f *fakeCtl) Traffic(ctx context.Context, q service.TrafficQuery) (service.Traffic, error) {
@@ -69,12 +89,19 @@ func (f *fakeCtl) Traffic(ctx context.Context, q service.TrafficQuery) (service.
 }
 
 func (f *fakeCtl) Status() service.Status { return f.st }
+func (f *fakeCtl) LANAddrs() ([]service.LANAddr, error) {
+	return []service.LANAddr{{IP: "192.168.1.1", Interface: "br0"}}, nil
+}
 func (f *fakeCtl) rule(name, rule string) error {
 	f.calls = append(f.calls, name+":"+rule)
 	if rule != "youtube" {
 		return service.ErrUnknownRule
 	}
 	return nil
+}
+func (f *fakeCtl) BonusMB(rule string, mb int) error {
+	f.calls = append(f.calls, "bonus-mb:"+itoa(mb))
+	return f.rule("bonus", rule)
 }
 func (f *fakeCtl) Bonus(rule string, m int) error {
 	f.calls = append(f.calls, "bonus-amount:"+itoa(m))
@@ -94,12 +121,20 @@ func (f *fakeCtl) Uninstall(ctx context.Context) error {
 	f.calls = append(f.calls, "uninstall")
 	return nil
 }
+func (f *fakeCtl) EnableNTCE(ctx context.Context) error {
+	f.calls = append(f.calls, "ntce")
+	return f.setupErr
+}
+func (f *fakeCtl) SetPublish(ctx context.Context, on bool) error {
+	f.calls = append(f.calls, fmt.Sprintf("publish:%v", on))
+	return f.setupErr
+}
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func healthy() service.Status {
 	return service.Status{
-		Mode: "run", LastPoll: time.Now(), ClockSynced: true,
+		Mode: "run", LastPoll: testNow(), ClockSynced: true,
 		NTCE:  router.NTCEHealth{ServiceEnabled: true},
 		Rules: []service.RuleStatus{{ID: "youtube", Name: "YouTube", Limit: 120, Used: 30, Remaining: 90}},
 	}
@@ -116,7 +151,7 @@ func do(h http.Handler, method, path, body string, csrf bool) *httptest.Response
 }
 
 func TestStatusJSON(t *testing.T) {
-	rec := do(NewHandler(&fakeCtl{st: healthy()}), http.MethodGet, "/api/status", "", false)
+	rec := do(signedIn(t, &fakeCtl{st: healthy()}), http.MethodGet, "/api/status", "", false)
 	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
 		t.Fatalf("code=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
 	}
@@ -141,7 +176,7 @@ func TestHealth(t *testing.T) {
 		{"healthy", func(*service.Status) {}, http.StatusOK},
 		{"ntce off", func(s *service.Status) { s.NTCE.ServiceEnabled = false }, http.StatusServiceUnavailable},
 		{"clock unsynced", func(s *service.Status) { s.ClockSynced = false }, http.StatusServiceUnavailable},
-		{"stale poll", func(s *service.Status) { s.LastPoll = time.Now().Add(-time.Hour) }, http.StatusServiceUnavailable},
+		{"stale poll", func(s *service.Status) { s.LastPoll = testNow().Add(-time.Hour) }, http.StatusServiceUnavailable},
 		{"router error", func(s *service.Status) { s.LastError = "rci: timeout" }, http.StatusServiceUnavailable},
 		{"enforce error", func(s *service.Status) { s.EnforceError = "assign failed" }, http.StatusServiceUnavailable},
 	}
@@ -149,7 +184,7 @@ func TestHealth(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			st := healthy()
 			tt.mutate(&st)
-			if rec := do(NewHandler(&fakeCtl{st: st}), http.MethodGet, "/api/health", "", false); rec.Code != tt.code {
+			if rec := do(signedIn(t, &fakeCtl{st: st}), http.MethodGet, "/api/health", "", false); rec.Code != tt.code {
 				t.Errorf("code = %d, want %d", rec.Code, tt.code)
 			}
 		})
@@ -168,6 +203,10 @@ func TestActions(t *testing.T) {
 		{"bonus zero rejected", "/api/rules/youtube/bonus", `{"minutes":0}`, http.StatusBadRequest, nil},
 		{"bonus too large", "/api/rules/youtube/bonus", `{"minutes":1000}`, http.StatusBadRequest, nil},
 		{"bonus bad json", "/api/rules/youtube/bonus", `{`, http.StatusBadRequest, nil},
+		{"traffic bonus", "/api/rules/youtube/bonus", `{"mb":500}`, http.StatusOK, []string{"bonus-mb:500", "bonus:youtube", "apply"}},
+		{"traffic bonus too large", "/api/rules/youtube/bonus", `{"mb":200000}`, http.StatusBadRequest, nil},
+		{"minutes and mb together", "/api/rules/youtube/bonus", `{"minutes":15,"mb":500}`, http.StatusBadRequest, nil},
+		{"bonus empty", "/api/rules/youtube/bonus", `{}`, http.StatusBadRequest, nil},
 		{"block", "/api/rules/youtube/block", ``, http.StatusOK, []string{"block:youtube", "apply"}},
 		{"unblock", "/api/rules/youtube/unblock", ``, http.StatusOK, []string{"unblock:youtube", "apply"}},
 		{"reset", "/api/rules/youtube/reset", ``, http.StatusOK, []string{"reset:youtube", "apply"}},
@@ -179,7 +218,7 @@ func TestActions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctl := &fakeCtl{st: healthy()}
-			rec := do(NewHandler(ctl), http.MethodPost, tt.path, tt.body, true)
+			rec := do(signedIn(t, ctl), http.MethodPost, tt.path, tt.body, true)
 			if rec.Code != tt.code {
 				t.Fatalf("code = %d, want %d (%s)", rec.Code, tt.code, rec.Body)
 			}
@@ -192,7 +231,7 @@ func TestActions(t *testing.T) {
 
 func TestActionWithRouterDownIsAccepted(t *testing.T) {
 	ctl := &fakeCtl{st: healthy(), applyErr: errors.New("rci: timeout")}
-	rec := do(NewHandler(ctl), http.MethodPost, "/api/rules/youtube/block", "", true)
+	rec := do(signedIn(t, ctl), http.MethodPost, "/api/rules/youtube/block", "", true)
 	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), "роутер недоступен") {
 		t.Errorf("code=%d body=%s", rec.Code, rec.Body)
 	}
@@ -201,7 +240,7 @@ func TestActionWithRouterDownIsAccepted(t *testing.T) {
 func TestActionsRequireCSRFHeader(t *testing.T) {
 	for _, path := range []string{"/api/rules/youtube/bonus", "/api/rules/youtube/block", "/api/pause", "/api/uninstall"} {
 		ctl := &fakeCtl{st: healthy()}
-		if rec := do(NewHandler(ctl), http.MethodPost, path, `{"minutes":30,"paused":true}`, false); rec.Code != http.StatusForbidden || len(ctl.calls) != 0 {
+		if rec := do(signedIn(t, ctl), http.MethodPost, path, `{"minutes":30,"paused":true}`, false); rec.Code != http.StatusForbidden || len(ctl.calls) != 0 {
 			t.Errorf("%s without header: code=%d calls=%v", path, rec.Code, ctl.calls)
 		}
 	}
@@ -259,7 +298,7 @@ func TestPutConfig(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeCtl{st: healthy(), updateErr: tc.updateErr}
-			rec := do(NewHandler(f), http.MethodPut, "/api/config", tc.body, true)
+			rec := do(signedIn(t, f), http.MethodPut, "/api/config", tc.body, true)
 			if rec.Code != tc.wantCode {
 				t.Fatalf("code = %d, want %d: %s", rec.Code, tc.wantCode, rec.Body)
 			}
@@ -282,7 +321,7 @@ func TestPutConfig(t *testing.T) {
 
 func TestPutConfigRequiresCSRFHeader(t *testing.T) {
 	f := &fakeCtl{st: healthy()}
-	rec := do(NewHandler(f), http.MethodPut, "/api/config", `{"revision":"rev1","config":{"version":1}}`, false)
+	rec := do(signedIn(t, f), http.MethodPut, "/api/config", `{"revision":"rev1","config":{"version":1}}`, false)
 	if rec.Code != http.StatusForbidden || len(f.calls) != 0 {
 		t.Fatalf("code = %d calls = %v, want 403 and no update", rec.Code, f.calls)
 	}
@@ -290,10 +329,19 @@ func TestPutConfigRequiresCSRFHeader(t *testing.T) {
 
 func TestQueryParamsAreClamped(t *testing.T) {
 	f := &fakeCtl{st: healthy()}
-	h := NewHandler(f)
+	h := signedIn(t, f)
 	rec := do(h, http.MethodGet, "/api/catalog?q=you&limit=100000", "", false)
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" || f.catQ != "you" || f.catLimit != 200 {
 		t.Errorf("catalog: code=%d body=%s q=%q limit=%d", rec.Code, rec.Body, f.catQ, f.catLimit)
+	}
+	if rec := do(h, http.MethodGet, "/api/catalog?kind=group", "", false); rec.Code != http.StatusOK || f.catKind != router.KindGroup || f.catLimit != 200 {
+		t.Errorf("catalog kind=group: code=%d kind=%q limit=%d (all categories by default)", rec.Code, f.catKind, f.catLimit)
+	}
+	if do(h, http.MethodGet, "/api/catalog?q=you&kind=application", "", false); f.catLimit != 30 {
+		t.Errorf("application search: limit=%d, want 30", f.catLimit)
+	}
+	if rec := do(h, http.MethodGet, "/api/catalog?kind=app", "", false); rec.Code != http.StatusBadRequest {
+		t.Errorf("catalog kind=app: code=%d, want 400", rec.Code)
 	}
 	do(h, http.MethodGet, "/api/history?days=-5", "", false)
 	if f.histDays != 1 {
@@ -305,15 +353,23 @@ func TestQueryParamsAreClamped(t *testing.T) {
 	}
 }
 
+func TestJournalIsJSONEscaped(t *testing.T) {
+	rec := do(signedIn(t, &fakeCtl{st: healthy()}), http.MethodGet, "/api/journal", "", false)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<b>") || !strings.Contains(rec.Body.String(), `"days":7`) ||
+		!strings.Contains(rec.Body.String(), `"event":"on"`) {
+		t.Errorf("code=%d body=%s", rec.Code, rec.Body)
+	}
+}
+
 func TestHostsAreJSONEscaped(t *testing.T) {
-	rec := do(NewHandler(&fakeCtl{st: healthy()}), http.MethodGet, "/api/hosts", "", false)
+	rec := do(signedIn(t, &fakeCtl{st: healthy()}), http.MethodGet, "/api/hosts", "", false)
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<b>") || !strings.Contains(rec.Body.String(), `"random_mac":true`) {
 		t.Errorf("code=%d body=%s", rec.Code, rec.Body)
 	}
 }
 
 func TestServesUIWithCSP(t *testing.T) {
-	h := NewHandler(&fakeCtl{st: healthy()})
+	h := signedIn(t, &fakeCtl{st: healthy()})
 	for path, want := range map[string]string{"/": "<title>", "/app.js": "X-AQ-Request", "/style.css": "--series"} {
 		rec := do(h, http.MethodGet, path, "", false)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
@@ -335,8 +391,33 @@ func TestServesUIWithCSP(t *testing.T) {
 	}
 }
 
+// The stylesheet's fonts exist, are served as woff2, cached for good and kept for offline start.
+func TestServesFonts(t *testing.T) {
+	h := signedIn(t, &fakeCtl{st: healthy()})
+	css := do(h, http.MethodGet, "/style.css", "", false).Body.String()
+	fonts := regexp.MustCompile(`url\((fonts/[^)]+\.woff2)\)`).FindAllStringSubmatch(css, -1)
+	if len(fonts) == 0 {
+		t.Fatal("style.css references no fonts")
+	}
+	for _, m := range fonts {
+		rec := do(h, http.MethodGet, "/"+m[1], "", false)
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" || !strings.HasPrefix(rec.Body.String(), "wOF2") {
+			t.Errorf("%s: code = %d, type = %q", m[1], rec.Code, rec.Header().Get("Content-Type"))
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+			t.Errorf("%s: Cache-Control = %q, want immutable", m[1], cc)
+		}
+	}
+	if cc := do(h, http.MethodGet, "/style.css", "", false).Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("style.css: Cache-Control = %q, want no-store", cc)
+	}
+	if !strings.Contains(do(h, http.MethodGet, "/sw.js", "", false).Body.String(), "'"+fonts[0][1]+"'") {
+		t.Errorf("sw.js does not cache %s for offline start", fonts[0][1])
+	}
+}
+
 func TestInstallableAsPWA(t *testing.T) {
-	h := NewHandler(&fakeCtl{st: healthy()})
+	h := signedIn(t, &fakeCtl{st: healthy()})
 
 	page := do(h, http.MethodGet, "/", "", false).Body.String()
 	// behind the Keenetic proxy the manifest is fetched only with credentials
@@ -382,7 +463,7 @@ func TestInstallableAsPWA(t *testing.T) {
 		t.Errorf("sw.js: version not stamped:\n%s", body)
 	}
 	// the worker caches the shell for offline start: every file it lists must exist
-	list := regexp.MustCompile(`const SHELL = \[(.*)\]`).FindStringSubmatch(body)
+	list := regexp.MustCompile(`(?s)const SHELL = \[(.*?)\];`).FindStringSubmatch(body)
 	if list == nil {
 		t.Fatal("sw.js: SHELL list not found")
 	}
@@ -412,7 +493,7 @@ func TestServiceWorkerVersionFollowsUI(t *testing.T) {
 
 func TestTrafficParams(t *testing.T) {
 	f := &fakeCtl{st: healthy()}
-	h := NewHandler(f)
+	h := signedIn(t, f)
 	rec := do(h, http.MethodGet, "/api/traffic", "", false)
 	if rec.Code != http.StatusOK || f.trafficQ != (service.TrafficQuery{By: "app", Range: "3h"}) {
 		t.Errorf("defaults: code=%d query=%+v", rec.Code, f.trafficQ)
@@ -420,19 +501,52 @@ func TestTrafficParams(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "<i>") {
 		t.Errorf("names must be JSON-escaped: %s", rec.Body)
 	}
-	rec = do(h, http.MethodGet, "/api/traffic?mac=02:00:00:00:0A:01&app=89&by=host&range=1h", "", false)
-	if rec.Code != http.StatusOK || f.trafficQ != (service.TrafficQuery{MAC: "02:00:00:00:0A:01", App: 89, By: "host", Range: "1h"}) {
+	rec = do(h, http.MethodGet, "/api/traffic?mac=02:00:00:00:0A:01&app=89&group=2069&by=host&range=1h", "", false)
+	if rec.Code != http.StatusOK || f.trafficQ != (service.TrafficQuery{MAC: "02:00:00:00:0A:01", App: 89, Group: 2069, By: "host", Range: "1h"}) {
 		t.Errorf("explicit: code=%d query=%+v", rec.Code, f.trafficQ)
 	}
 	for path, code := range map[string]int{
 		"/api/traffic?mac=evil": http.StatusBadRequest,
 		"/api/traffic?app=-1":   http.StatusBadRequest,
 		"/api/traffic?app=yt":   http.StatusBadRequest,
+		"/api/traffic?group=0":  http.StatusBadRequest,
+		"/api/traffic?group=x":  http.StatusBadRequest,
 		"/api/traffic?range=2h": http.StatusBadRequest,
 		"/api/traffic?range=1d": http.StatusBadGateway,
 	} {
 		if rec := do(h, http.MethodGet, path, "", false); rec.Code != code {
 			t.Errorf("%s: code %d, want %d (%s)", path, rec.Code, code, rec.Body)
 		}
+	}
+}
+
+func TestRequireHost(t *testing.T) {
+	tests := []struct {
+		addr, host string
+		want       int
+	}{
+		{"192.168.1.1:8091", "192.168.1.1:8091", http.StatusOK},
+		{"192.168.1.1:8091", "192.168.1.1", http.StatusMisdirectedRequest},
+		{"192.168.1.1:80", "192.168.1.1", http.StatusOK},
+		{"192.168.1.1:8091", "evil.example:8091", http.StatusMisdirectedRequest}, // DNS rebinding
+		{"192.168.1.1:8091", "127.0.0.1", http.StatusMisdirectedRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.addr+" "+tt.host, func(t *testing.T) {
+			f := &fakeCtl{}
+			h := RequireHost(signedIn(t, f), tt.addr)
+			req := httptest.NewRequest(http.MethodPost, "/api/pause", strings.NewReader(`{"paused": true}`))
+			req.Host = tt.host
+			req.Header.Set(RequestHeader, "1")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tt.want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.want, rec.Body)
+			}
+			if paused := len(f.calls) > 0; paused != (tt.want == http.StatusOK) {
+				t.Errorf("calls = %v", f.calls)
+			}
+		})
 	}
 }

@@ -5,30 +5,35 @@ import (
 	"time"
 )
 
-// TargetKind is the kind of NTCE entity a quota rule targets.
+// TargetKind is the kind of traffic a quota rule targets.
 type TargetKind string
 
 const (
-	KindApplication TargetKind = "application"
-	KindGroup       TargetKind = "group"
+	KindApplication TargetKind = "application" // an NTCE application
+	KindGroup       TargetKind = "group"       // an NTCE application group (category)
+	// KindHost is all traffic of the host, from the router's own per-host accounting (show ip hotspot chart),
+	// not from NTCE. Its ID is 0.
+	KindHost TargetKind = "host"
 )
 
-// Target is an NTCE application or application group (category).
+// Target is an NTCE application or application group (category), or all traffic of the host (KindHost).
 type Target struct {
 	Kind TargetKind `json:"kind"`
 	ID   int        `json:"id"`
 }
 
 // Query asks for the traffic history of one target on one host.
-// Detail selects the rrd resolution: 0 = 3 s, 1 = 60 s, 2 = 180 s, 3 = 1350 s buckets (64 points each).
+// Detail selects the rrd resolution: 0 = 3 s, 1 = 60 s, 2 = 180 s, 3 = 1350 s buckets (1440 s for KindHost),
+// 64 points each.
 type Query struct {
 	MAC    string
 	Target Target
 	Detail int
 }
 
-// StepSeconds returns the bucket width of an rrd detail level.
-func StepSeconds(detail int) float64 {
+// StepSeconds returns the bucket width of an rrd detail level for a target kind: NTCE rrd and the per-host
+// chart differ only at detail 3 (1350 s and 1440 s).
+func StepSeconds(kind TargetKind, detail int) float64 {
 	switch detail {
 	case 0:
 		return 3
@@ -36,9 +41,11 @@ func StepSeconds(detail int) float64 {
 		return 60
 	case 2:
 		return 180
-	default:
-		return 1350
 	}
+	if kind == KindHost {
+		return 1440
+	}
+	return 1350
 }
 
 // Point is one rrd bucket: Uptime is the router uptime (seconds) the bucket is stamped with,
@@ -60,6 +67,7 @@ type Series struct {
 // NTCEHealth describes whether the traffic classifier is alive and accounting.
 type NTCEHealth struct {
 	ServiceEnabled bool `json:"service_enabled"` // "service ntce" present in running-config
+	StatsEnabled   bool `json:"stats_enabled"`   // statistics collector on: no "ntce stats disable" in running-config
 	DatabaseHosts  int  `json:"database_hosts"`  // hosts in the statistics database
 }
 
@@ -71,6 +79,10 @@ type State struct {
 	NTCE    NTCEHealth
 	Present map[string]map[Target]bool // MAC -> targets (applications and their groups) seen on the host
 	Filter  FilterConfig               // NTCE filter profiles and assignments from running-config
+	Shapes  map[string]Shape           // MAC -> host speed limit from running-config
+	QoS     map[string]int             // IntelliQoS groupset -> configured priority (absent = default)
+	Proxies map[string]Proxy           // web server reverse proxies ("ip http proxy") by name
+	KeenDNS string                     // the router's KeenDNS name ("<name>.keenetic.name"), "" if none
 }
 
 // Router is the only abstraction in the project: the real RCI client and a fake for tests.
@@ -83,4 +95,12 @@ type Router interface {
 	Hosts(ctx context.Context) ([]Host, error)
 	// Catalog lists NTCE applications and groups (large; callers cache it).
 	Catalog(ctx context.Context) ([]CatalogItem, error)
+	// Authenticate checks the login and password of a Keenetic user; ErrBadCredentials when they are wrong.
+	Authenticate(ctx context.Context, login, password string) error
+	// UserTags lists the access tags of a Keenetic user ("http" = web interface, "cli", ...); nil when there is
+	// no such user in the configuration.
+	UserTags(ctx context.Context, login string) ([]string, error)
+	// SetProxy creates or changes the web server reverse proxy name, or removes it (p = nil), and saves the
+	// configuration.
+	SetProxy(ctx context.Context, name string, p *Proxy) error
 }

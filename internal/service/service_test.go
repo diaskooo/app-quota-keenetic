@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,19 +35,48 @@ type simRouter struct {
 	ntceOff  bool
 	queries  [][]router.Query
 	filter   router.FilterConfig
+	shapes   map[string]router.Shape // host speed limits
+	qos      map[string]int          // IntelliQoS priorities configured (absent = default)
 	execs    [][]string
 	saves    int
 	failExec map[string]bool
 
 	hosts        []router.Host
 	catalog      []router.CatalogItem
+	catalogErr   error
 	catalogCalls int
+	authErr      error
+	tags         map[string][]string // nil = "parent" has web access
+}
+
+func (r *simRouter) UserTags(ctx context.Context, login string) ([]string, error) {
+	if r.tags == nil {
+		return []string{"cli", "http"}, nil
+	}
+	return r.tags[login], nil
+}
+
+func (r *simRouter) Authenticate(ctx context.Context, login, password string) error {
+	if r.authErr != nil {
+		return r.authErr
+	}
+	if login != "parent" || password != "s3cret" {
+		return router.ErrBadCredentials
+	}
+	return nil
+}
+
+func (r *simRouter) SetProxy(ctx context.Context, name string, p *router.Proxy) error {
+	return errors.New("simRouter: no proxies")
 }
 
 func (r *simRouter) Hosts(ctx context.Context) ([]router.Host, error) { return r.hosts, nil }
 
 func (r *simRouter) Catalog(ctx context.Context) ([]router.CatalogItem, error) {
 	r.catalogCalls++
+	if r.catalogErr != nil {
+		return nil, r.catalogErr
+	}
 	return r.catalog, nil
 }
 
@@ -65,8 +95,8 @@ func (r *simRouter) uptime() float64 { return r.now.Sub(r.boot).Seconds() }
 
 func (r *simRouter) State(ctx context.Context) (router.State, error) {
 	st := router.State{Uptime: r.uptime(), Synced: r.synced, Zone: zone,
-		NTCE: router.NTCEHealth{ServiceEnabled: !r.ntceOff, DatabaseHosts: 2}, Present: map[string]map[router.Target]bool{},
-		Filter: r.filter.Clone()}
+		NTCE: router.NTCEHealth{ServiceEnabled: !r.ntceOff, StatsEnabled: true, DatabaseHosts: 2}, Present: map[string]map[router.Target]bool{},
+		Filter: r.filter.Clone(), Shapes: router.CloneShapes(r.shapes), QoS: maps.Clone(r.qos)}
 	for mac, w := range r.watching {
 		if w(*r.now) {
 			st.Present[mac] = map[router.Target]bool{youtube: true}
@@ -87,6 +117,16 @@ func (r *simRouter) Exec(ctx context.Context, cmds []string) ([]router.ExecResul
 			r.saves++
 		case c == "service ntce":
 			r.ntceOff = false
+		case router.IsQoSCommand(c):
+			if r.qos == nil {
+				r.qos = map[string]int{}
+			}
+			out[i].Err = router.ApplyQoSCommand(r.qos, c)
+		case router.IsShapeCommand(c):
+			if r.shapes == nil {
+				r.shapes = map[string]router.Shape{}
+			}
+			out[i].Err = router.ApplyShapeCommand(r.shapes, c)
 		default:
 			out[i].Err = router.ApplyFilterCommand(&r.filter, c)
 		}
@@ -114,7 +154,7 @@ func (r *simRouter) Series(ctx context.Context, qs []router.Query) ([]router.Ser
 	up := r.uptime()
 	for i, q := range qs {
 		out[i].Query = q
-		step := router.StepSeconds(q.Detail)
+		step := router.StepSeconds(q.Target.Kind, q.Detail)
 		newest := float64(int64(up/step)) * step
 		for k := 0; k < 64; k++ {
 			t := newest - float64(k)*step
@@ -160,7 +200,7 @@ func testConfig(t *testing.T, hosts ...string) *store.Config {
 		Groups:  []store.Group{{ID: "kids", Name: "Дети", Hosts: hosts}},
 		Rules: []store.Rule{{ID: "youtube", Name: "YouTube", Enabled: true, Group: "kids",
 			Targets:  []store.Target{{Kind: router.KindApplication, ID: 28, Short: "youtube"}},
-			LimitMin: store.Limits{Weekday: 120, Weekend: 180}}},
+			LimitMin: &store.Limits{Weekday: 120, Weekend: 180}}},
 	}
 	c.ApplyDefaults()
 	if err := c.Validate(); err != nil {

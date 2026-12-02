@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"sort"
 
+	"github.com/diaskooo/app-quota-keenetic/internal/router"
 	"github.com/diaskooo/app-quota-keenetic/internal/usage"
 )
 
@@ -26,12 +28,59 @@ type State struct {
 	Paused      bool                  `json:"paused"`       // global switch: no blocks, accounting continues
 	Uninstalled bool                  `json:"uninstalled"`  // after uninstall: never enroll again
 	LastRecover int64                 `json:"last_recover"` // unix time of the last "service ntce" auto-recovery
+	// Shapes are the device speed limits appquota has set (MAC -> lease). Unlike filter profiles a host has one
+	// speed limit, so ownership cannot be told from the router: it is recorded here before the command is sent.
+	Shapes map[string]ShapeLease `json:"shapes,omitempty"`
+	// QoS is the IntelliQoS order appquota has set, recorded like Shapes. The priorities are a permutation
+	// (setting one swaps two groupsets), so the whole order is owned and put back at once.
+	QoS *QoSLease `json:"qos_order,omitempty"`
+
+	// Journal is what rules and IntelliQoS schedule entries did over the last JournalDays, oldest first.
+	Journal []JournalEntry `json:"journal,omitempty"`
+	// FiredRules (rule id) and FiredQoS (groupset) are what is in force as last journaled.
+	FiredRules map[string]Firing `json:"fired_rules,omitempty"`
+	FiredQoS   map[string]Firing `json:"fired_qos,omitempty"`
+}
+
+// QoSLease is the IntelliQoS order (groupsets, first served first) appquota set and the owner's order.
+type QoSLease struct {
+	Set  []string `json:"set"`
+	Orig []string `json:"orig"`
+	// Placed are the groupsets appquota moved (the schedule's); the others only shifted.
+	Placed  []string `json:"placed,omitempty"`
+	Pending bool     `json:"pending,omitempty"` // as in ShapeLease
+}
+
+// Clone returns a deep copy (nil stays nil).
+func (l *QoSLease) Clone() *QoSLease {
+	if l == nil {
+		return nil
+	}
+	return &QoSLease{Set: slices.Clone(l.Set), Orig: slices.Clone(l.Orig), Placed: slices.Clone(l.Placed), Pending: l.Pending}
+}
+
+// Equal compares two leases (nil = none).
+func (l *QoSLease) Equal(o *QoSLease) bool {
+	if l == nil || o == nil {
+		return l == o
+	}
+	return l.Pending == o.Pending && slices.Equal(l.Set, o.Set) && slices.Equal(l.Orig, o.Orig) && slices.Equal(l.Placed, o.Placed)
+}
+
+// ShapeLease is a speed limit appquota set on a host and what to put back when it is lifted.
+type ShapeLease struct {
+	Set  router.Shape  `json:"set"`            // the limit appquota set
+	Orig *router.Shape `json:"orig,omitempty"` // the host's own limit before that; nil = none
+	// Pending is set (and saved) before commands for this host are sent and cleared once they succeed: until
+	// then whatever the router holds is appquota's unfinished change, not the owner's edit.
+	Pending bool `json:"pending,omitempty"`
 }
 
 // Overrides are the parent's manual actions for one local day.
 type Overrides struct {
 	Date         string `json:"date"`
 	BonusMin     int    `json:"bonus_min"`
+	BonusMB      int    `json:"bonus_mb,omitempty"`
 	BlockNow     bool   `json:"block_now"`
 	UnblockToday bool   `json:"unblock_today"`
 }
@@ -56,7 +105,8 @@ func (i Interval) Contains(m usage.Minute) bool { return m >= i.From && (i.To ==
 // NewState returns an empty state.
 func NewState() *State {
 	return &State{Version: 1, Ledger: usage.NewLedger(), Seen: map[string]map[string]int64{},
-		Overrides: map[string]Overrides{}, Blocks: map[string][]Interval{}}
+		Overrides: map[string]Overrides{}, Blocks: map[string][]Interval{}, Shapes: map[string]ShapeLease{},
+		FiredRules: map[string]Firing{}, FiredQoS: map[string]Firing{}}
 }
 
 // LoadState reads the state; a missing file yields a fresh state. A corrupt file is an error:
@@ -85,6 +135,15 @@ func LoadState(path string) (*State, error) {
 	if st.Blocks == nil {
 		st.Blocks = map[string][]Interval{}
 	}
+	if st.Shapes == nil {
+		st.Shapes = map[string]ShapeLease{}
+	}
+	if st.FiredRules == nil {
+		st.FiredRules = map[string]Firing{}
+	}
+	if st.FiredQoS == nil {
+		st.FiredQoS = map[string]Firing{}
+	}
 	return st, nil
 }
 
@@ -103,10 +162,12 @@ type DayRecord struct {
 	Rules map[string]RuleDay `json:"rules"`
 }
 
-// RuleDay is a rule's usage on one day.
+// RuleDay is a rule's usage on one day: active minutes and traffic of the rule's targets, in total and per device.
 type RuleDay struct {
-	Minutes int            `json:"minutes"`
-	Hosts   map[string]int `json:"hosts,omitempty"`
+	Minutes   int              `json:"minutes"`
+	Hosts     map[string]int   `json:"hosts,omitempty"`
+	Bytes     int64            `json:"bytes,omitempty"`
+	HostBytes map[string]int64 `json:"host_bytes,omitempty"`
 }
 
 // LoadHistory reads history.json (missing file = empty history), oldest first.

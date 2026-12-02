@@ -24,6 +24,9 @@ type CatalogItem struct {
 	Short string     `json:"short"`
 	Long  string     `json:"long"`
 	Group string     `json:"group,omitempty"` // application: its group's long name
+	// GroupID is the application's group (category) id in the catalog. A connection may still be accounted
+	// to another group by the classifier, so a group's traffic is not exactly the sum of its applications.
+	GroupID int `json:"group_id,omitempty"`
 }
 
 // Hosts implements Router.
@@ -91,9 +94,12 @@ func (c *RCI) Catalog(ctx context.Context) ([]CatalogItem, error) {
 }
 
 // parseCatalog walks the token stream and decodes the elements of every "group" and "application" array.
+// Applications share their group's name string (groups come first in the answer), so the ~3700 items stay
+// small enough to keep in memory.
 func parseCatalog(r io.Reader) ([]CatalogItem, error) {
 	dec := json.NewDecoder(r)
 	var items []CatalogItem
+	groupNames := map[int]string{}
 	prev := ""
 	for {
 		tok, err := dec.Token()
@@ -113,14 +119,20 @@ func parseCatalog(r io.Reader) ([]CatalogItem, error) {
 					ID        int    `json:"id-num"`
 					Short     string `json:"short"`
 					Long      string `json:"long"`
+					GroupID   int    `json:"group-id"`
 					GroupLong string `json:"group-long"`
 				}
 				if err := dec.Decode(&e); err != nil {
 					return nil, fmt.Errorf("parse ntce %s: %w", prev, err)
 				}
 				it := CatalogItem{Kind: kind, ID: e.ID, Short: e.Short, Long: e.Long}
-				if kind == KindApplication {
-					it.Group = e.GroupLong
+				if kind == KindGroup {
+					groupNames[e.ID] = e.Long
+				} else {
+					it.GroupID, it.Group = e.GroupID, e.GroupLong
+					if name, ok := groupNames[e.GroupID]; ok && name == e.GroupLong {
+						it.Group = name // shared string instead of a per-application copy
+					}
 				}
 				items = append(items, it)
 			}

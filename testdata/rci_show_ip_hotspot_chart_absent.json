@@ -1,0 +1,30 @@
+[
+  {
+    "show": {
+      "ip": {
+        "hotspot": {
+          "chart": {
+            "bar": [
+              {
+                "mac": "02:00:00:00:00:01",
+                "bars": [
+                  {
+                    "attribute": "sumbytes"
+                  }
+                ]
+              }
+            ],
+            "status": [
+              {
+                "status": "error",
+                "code": "19267684",
+                "ident": "Hotspot::Account",
+                "message": "no data for host \"02:00:00:00:00:01\"."
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+]

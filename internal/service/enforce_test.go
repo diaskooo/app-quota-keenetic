@@ -18,7 +18,7 @@ var tue = time.Date(2026, 12, 1, 0, 0, 0, 0, zone) // Tuesday
 func limitConfig(t *testing.T, limit int, hosts ...string) *store.Config {
 	t.Helper()
 	c := testConfig(t, hosts...)
-	c.Rules[0].LimitMin = store.Limits{Weekday: limit, Weekend: limit}
+	c.Rules[0].LimitMin = &store.Limits{Weekday: limit, Weekend: limit}
 	return c
 }
 

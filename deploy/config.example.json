@@ -4,6 +4,7 @@
   "poll_interval_sec": 300,
   "active_threshold_bytes": 524288,
   "listen": "127.0.0.1:8091",
+  "lan_listen": "auto",
   "ntce_autorecover": true,
   "groups": [
     {"id": "kids", "name": "Дети", "hosts": ["02:00:00:00:0a:01", "02:00:00:00:0a:02"]}
@@ -28,6 +29,7 @@
         {"kind": "group", "id": 2050, "short": "gaming"}
       ],
       "limit_min": {"weekday": 60, "weekend": 180},
+      "limit_mb": {"weekday": 2048, "weekend": 5120},
       "windows": [
         {"days": ["mon","tue","wed","thu","fri"], "from": "15:00", "to": "21:00"},
         {"days": ["sat","sun"], "from": "09:00", "to": "00:30"}

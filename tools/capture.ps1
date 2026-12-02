@@ -10,7 +10,7 @@
   00:00:5e:00:53:xx — заводской, RFC 7042), так что повторный снимок не ломает тесты.
   Остальные устройства получают 02:00:00:00:00:NN и имя device-00NN.
 .EXAMPLE
-  pwsh ./tools/capture.ps1 -Device '<MAC планшета>=02:00:00:00:0a:01=TAB-01','<MAC ПК>=00:00:5e:00:53:01=home pc' -RrdMac '<MAC планшета>'
+  pwsh ./tools/capture.ps1 -Device '<MAC планшета>=02:00:00:00:0a:01=TAB-01','<MAC ПК>=00:00:5e:00:53:01=home pc' -RrdMac '<MAC планшета>' -AbsentMac '<MAC незарегистрированного устройства в сети>'
 #>
 param(
   [string]$Router = '192.168.1.1',
@@ -19,6 +19,8 @@ param(
   [string]$RrdMac,
   [string[]]$RrdApps = @('28'),
   [string[]]$RrdGroups = @('2056'),
+  # An online unregistered device: the per-host traffic chart has no data for it (error-shape fixture).
+  [string]$AbsentMac,
   [string]$OutDir = (Join-Path $PSScriptRoot '..\testdata'),
   # Re-sanitize the existing fixtures in OutDir without contacting the router.
   [switch]$SanitizeOnly
@@ -136,6 +138,14 @@ if ($RrdMac) {
   }
   # error shape: an application this host never used
   Save-Fixture 'rci_show_ntce_rrd_absent.json' (Invoke-Rci @(@{ show = @{ ntce = @{ rrd = @{ mac = $RrdMac; application = $true; 'application-id' = 999999; attrib = 'sumbytes'; detail = 1 } } } }))
+  # all traffic of the host (router's own per-host accounting, not NTCE)
+  foreach ($d in 1, 3) {
+    Save-Fixture "rci_show_ip_hotspot_chart_detail$d.json" (Invoke-Rci @(@{ show = @{ ip = @{ hotspot = @{ chart = @{ items = $RrdMac; detail = $d; attributes = 'sumbytes' } } } } }))
+  }
+}
+# error shape of the per-host chart: a host without data (an unregistered device has none)
+if ($AbsentMac) {
+  Save-Fixture 'rci_show_ip_hotspot_chart_absent.json' (Invoke-Rci @(@{ show = @{ ip = @{ hotspot = @{ chart = @{ items = $AbsentMac; detail = 1; attributes = 'sumbytes' } } } } }))
 }
 
 Write-Host "Обезличено MAC: $($macMap.Count), именованных устройств (-Device): $($fixed.Count)"

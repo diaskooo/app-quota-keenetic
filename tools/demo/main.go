@@ -26,6 +26,7 @@ import (
 	"github.com/diaskooo/app-quota-keenetic/internal/router"
 	"github.com/diaskooo/app-quota-keenetic/internal/service"
 	"github.com/diaskooo/app-quota-keenetic/internal/store"
+	"github.com/diaskooo/app-quota-keenetic/internal/update"
 	"github.com/diaskooo/app-quota-keenetic/internal/web"
 )
 
@@ -55,6 +56,23 @@ var apps = []struct {
 	{router.Target{Kind: router.KindApplication, ID: 512}, "steam", "Steam", "Gaming"},
 }
 
+// groups are the demo's NTCE categories (application groups).
+var groups = []router.CatalogItem{
+	{Kind: router.KindGroup, ID: 2050, Short: "gaming", Long: "Gaming"},
+	{Kind: router.KindGroup, ID: 2055, Short: "messaging", Long: "Messaging"},
+	{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"},
+	{Kind: router.KindGroup, ID: 2061, Short: "social-networks", Long: "Social networks"},
+}
+
+func groupID(name string) int {
+	for _, g := range groups {
+		if g.Long == name {
+			return g.ID
+		}
+	}
+	return 0
+}
+
 type demo struct {
 	mu     sync.Mutex
 	cfg    *store.Config
@@ -67,13 +85,13 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:8090", "address")
 	flag.Parse()
 	d := newDemo()
-	log.Printf("demo UI: http://%s", *listen)
-	log.Fatal(http.ListenAndServe(*listen, web.NewHandler(d)))
+	log.Printf("demo UI: http://%s (вход: любое имя, пароль demo)", *listen)
+	log.Fatal(http.ListenAndServe(*listen, web.NewHandler(d, time.Now)))
 }
 
 func newDemo() *demo {
 	cfg := &store.Config{
-		Version: 1, Enabled: true, PollIntervalSec: 300, ThresholdBytes: 512 << 10, Listen: "127.0.0.1:8091", NTCEAutorecover: true,
+		Version: 1, Enabled: true, Mode: store.ModeRun, PollIntervalSec: 300, ThresholdBytes: 512 << 10, Listen: "127.0.0.1:8091", LANListen: store.LANAuto, NTCEAutorecover: true,
 		Groups: []store.Group{
 			{ID: "kids", Name: "Дети", Hosts: []string{tablet, phone}},
 			{ID: "living", Name: "Гостиная", Hosts: []string{tv}},
@@ -81,27 +99,41 @@ func newDemo() *demo {
 		Rules: []store.Rule{
 			{ID: "youtube", Name: "YouTube", Enabled: true, Group: "kids",
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 28, Short: "youtube"}, {Kind: router.KindApplication, ID: 2087, Short: "youtube-kids"}},
-				LimitMin: store.Limits{Weekday: 120, Weekend: 180},
+				LimitMin: &store.Limits{Weekday: 120, Weekend: 180},
 				Windows:  []store.Window{{Days: []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}, From: "07:00", To: "22:00"}}},
 			{ID: "games", Name: "Игры", Enabled: true, Group: "kids",
 				Targets:  []store.Target{{Kind: router.KindGroup, ID: 2050, Short: "gaming"}},
-				LimitMin: store.Limits{Weekday: 60, Weekend: 180},
+				LimitMin: &store.Limits{Weekday: 60, Weekend: 180},
 				Windows: []store.Window{
 					{Days: []string{"mon", "tue", "wed", "thu", "fri"}, From: "15:00", To: "21:00"},
 					{Days: []string{"sat", "sun"}, From: "09:00", To: "00:30"}}},
 			{ID: "tiktok", Name: "TikTok", Enabled: true, Group: "kids",
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 1501, Short: "tiktok"}},
-				LimitMin: store.Limits{Weekday: 30, Weekend: 60}},
+				LimitMin: &store.Limits{Weekday: 30, Weekend: 60}},
+			{ID: "downloads", Name: "Загрузки", Enabled: true, Group: "kids",
+				Targets: []store.Target{{Kind: router.KindApplication, ID: 512, Short: "steam", Group: 2050}},
+				LimitMB: &store.Limits{Weekday: 2048, Weekend: 5120}},
+			{ID: "social", Name: "Соцсети", Enabled: true, Group: "kids",
+				Targets:  []store.Target{{Kind: router.KindGroup, ID: 2061, Short: "social-networks"}},
+				LimitMin: &store.Limits{Weekday: 60, Weekend: 90},
+				Action:   store.ActionThrottle, Throttle: &store.Throttle{Down: 1024, Up: 512}},
+			{ID: "internet", Name: "Весь интернет", Enabled: true, Group: "kids",
+				Targets: []store.Target{{Kind: router.KindHost}},
+				LimitMB: &store.Limits{Weekday: 3072, Weekend: 5120},
+				Action:  store.ActionThrottle, Throttle: &store.Throttle{Down: 128}},
 			{ID: "tv", Name: "Netflix", Enabled: false, Group: "living",
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 89, Short: "netflix"}},
-				LimitMin: store.Limits{Weekday: 90, Weekend: 180}},
+				LimitMin: &store.Limits{Weekday: 90, Weekend: 180}},
 		},
+		QoS: []store.QoSEntry{{Category: "streaming", Priority: 7, Enabled: true,
+			Windows: []store.Window{{Days: []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}, From: "09:00", To: "18:00"}}}},
 	}
 	now := time.Now()
 	d := &demo{cfg: cfg, start: now.Add(-26 * time.Hour), ov: map[string]store.Overrides{"tiktok": {BonusMin: 15}}}
 	d.status = service.Status{
 		Version: "demo", Mode: service.ModeRun, StartedAt: d.start, ClockSynced: true, Uptime: 93600,
-		NTCE: router.NTCEHealth{ServiceEnabled: true, DatabaseHosts: 5},
+		NTCE: router.NTCEHealth{ServiceEnabled: true, StatsEnabled: true, DatabaseHosts: 5}, LAN: demoLAN(store.LANAuto),
+		Publish: service.PublishStatus{KeenDNS: demoKeenDNS},
 		Events: []service.Event{
 			{At: now.Add(-3 * time.Hour), Text: "Игры: лимит исчерпан, доступ закрыт."},
 			{At: now.Add(-95 * time.Minute), Text: "TikTok: добавлено 15 мин."},
@@ -112,53 +144,67 @@ func newDemo() *demo {
 	return d
 }
 
-// usedToday is the made-up usage of each rule today, split per device.
+// usedToday and bytesToday are the made-up usage of each rule today, split per device.
 var usedToday = map[string]map[string]int{
-	"youtube": {tablet: 71, phone: 24},
-	"games":   {tablet: 60},
-	"tiktok":  {phone: 12},
-	"tv":      {tv: 0},
+	"youtube":   {tablet: 71, phone: 24},
+	"games":     {tablet: 60},
+	"tiktok":    {phone: 12},
+	"downloads": {tablet: 34},
+	"social":    {phone: 64, tablet: 9},
+	"internet":  {tablet: 190, phone: 120},
+	"tv":        {tv: 0},
+}
+
+var bytesToday = map[string]map[string]int64{
+	"youtube":   {tablet: 1_250_000_000, phone: 410_000_000},
+	"games":     {tablet: 180_000_000},
+	"tiktok":    {phone: 230_000_000},
+	"downloads": {tablet: 1_610_000_000},
+	"social":    {phone: 310_000_000, tablet: 42_000_000},
+	"internet":  {tablet: 2_150_000_000, phone: 1_240_000_000},
 }
 
 func (d *demo) refresh(now time.Time) {
 	d.status.LastPoll = now.Truncate(5 * time.Minute)
 	d.status.Polls = int(now.Sub(d.start) / (5 * time.Minute))
 	d.status.Today = now.Format("2006-01-02")
+	d.status.Mode = d.cfg.Mode
 	d.status.Rules = nil
-	weekend := now.Weekday() == time.Saturday || now.Weekday() == time.Sunday
+	// evaluated at noon: the demo shows quotas, not the time of day it is opened at
+	noon := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
 	for _, r := range d.cfg.Rules {
-		limit := r.LimitMin.Weekday
-		if weekend {
-			limit = r.LimitMin.Weekend
-		}
 		ov := d.ov[r.ID]
 		ov.Date = d.status.Today
-		limit += ov.BonusMin
-		used := 0
+		var u policy.Usage
 		var hosts []service.HostStatus
 		for _, g := range d.cfg.Groups {
 			if g.ID != r.Group {
 				continue
 			}
 			for _, mac := range g.Hosts {
-				m := usedToday[r.ID][mac]
-				used += m
-				hosts = append(hosts, service.HostStatus{MAC: mac, Minutes: m})
+				m, b := usedToday[r.ID][mac], bytesToday[r.ID][mac]
+				u.Minutes += m
+				u.Bytes += b
+				hosts = append(hosts, service.HostStatus{MAC: mac, Minutes: m, Bytes: b})
 			}
 		}
-		rs := service.RuleStatus{ID: r.ID, Name: r.Name, Group: r.Group, Enabled: r.Enabled, Limit: limit, Used: used,
-			Remaining: max(limit-used, 0), InWindow: true, Overrides: ov, Hosts: hosts}
-		switch {
-		case ov.BlockNow:
-			rs.Blocked, rs.Reason = true, policy.ReasonManual
-		case ov.UnblockToday:
-		case used >= limit:
-			rs.Blocked, rs.Reason = true, policy.ReasonLimit
+		dec := policy.Evaluate(r, u, ov, noon, d.status.Paused)
+		rs := service.RuleStatus{ID: r.ID, Name: r.Name, Group: r.Group, Enabled: r.Enabled,
+			Limit: dec.Limit, Used: dec.Used, Remaining: dec.Remaining,
+			HasTimeLimit: dec.HasTimeLimit, HasTrafficLimit: dec.HasTrafficLimit,
+			LimitBytes: dec.LimitBytes, UsedBytes: dec.UsedBytes, RemainingBytes: dec.RemainingBytes,
+			Blocked: dec.Blocked, Reason: dec.Reason, InWindow: dec.InWindow, Overrides: ov, Hosts: hosts, Action: store.ActionBlock}
+		if r.Throttles() {
+			rs.Action, rs.Throttle = store.ActionThrottle, r.Throttle
 		}
-		rs.Blocked = rs.Blocked && r.Enabled && !d.status.Paused
 		d.status.Rules = append(d.status.Rules, rs)
 	}
 	sort.SliceStable(d.status.Rules, func(i, j int) bool { return d.status.Rules[i].Name < d.status.Rules[j].Name })
+	d.status.QoS = []service.QoSStatus{}
+	for _, q := range d.cfg.QoS {
+		d.status.QoS = append(d.status.QoS, service.QoSStatus{Category: q.Category, Priority: q.Priority,
+			Active: q.Enabled && !d.status.Paused && policy.InWindows(q.Windows, noon)})
+	}
 }
 
 // --- web.Controller ----------------------------------------------------------------------------------
@@ -177,6 +223,10 @@ func (d *demo) override(rule string, f func(*store.Overrides)) error {
 	f(&o)
 	d.ov[rule] = o
 	return nil
+}
+
+func (d *demo) BonusMB(rule string, mb int) error {
+	return d.override(rule, func(o *store.Overrides) { o.BonusMB = max(0, o.BonusMB+mb) })
 }
 
 func (d *demo) Bonus(rule string, minutes int) error {
@@ -205,6 +255,66 @@ func (d *demo) Uninstall(context.Context) error {
 }
 func (d *demo) Wake() {}
 
+// demoKeenDNS is a made-up KeenDNS name.
+const demoKeenDNS = "example.keenetic.name"
+
+func (d *demo) EnableNTCE(context.Context) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.status.NTCE.ServiceEnabled, d.status.NTCE.StatsEnabled = true, true
+	return nil
+}
+
+func (d *demo) SetPublish(_ context.Context, on bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.status.Publish = service.PublishStatus{KeenDNS: demoKeenDNS, On: on}
+	if on {
+		d.status.Publish.URL = "https://appquota." + demoKeenDNS
+	}
+	return nil
+}
+
+// System, CheckUpdate, Update and Remove: the page shows the installation block; nothing is changed.
+func (d *demo) System() web.System {
+	return web.System{Version: "v0.1.1", Arch: "mipsel", Install: update.MethodOpt, CanUpdate: true, CanRemove: true}
+}
+
+func (d *demo) CheckUpdate(context.Context) (update.Release, error) {
+	return update.Release{Current: "v0.1.1", Latest: "v0.2.0", Newer: true,
+		URL: "https://github.com/" + update.Repo + "/releases/tag/v0.2.0"}, nil
+}
+
+func (d *demo) Update(context.Context, string) error {
+	return errors.New("в демо-режиме недоступно")
+}
+func (d *demo) Remove(context.Context) error {
+	return errors.New("в демо-режиме недоступно")
+}
+
+func demoLAN(v string) service.LANStatus {
+	switch v {
+	case store.LANOff:
+		return service.LANStatus{}
+	case store.LANAuto, "":
+		return service.LANStatus{Addr: "192.168.1.1:8091"}
+	}
+	return service.LANStatus{Addr: v}
+}
+
+// LANAddrs pretends to be a router with a home and a guest segment.
+func (d *demo) LANAddrs() ([]service.LANAddr, error) {
+	return []service.LANAddr{{IP: "192.168.1.1", Interface: "br0"}, {IP: "10.1.30.1", Interface: "br1"}}, nil
+}
+
+// Login accepts any name with the password "demo".
+func (d *demo) Login(ctx context.Context, login, password string) error {
+	if password != "demo" {
+		return router.ErrBadCredentials
+	}
+	return nil
+}
+
 func revision(c *store.Config) string {
 	raw, _ := json.Marshal(c)
 	sum := sha256.Sum256(raw)
@@ -231,6 +341,7 @@ func (d *demo) UpdateConfig(raw []byte, ifRevision string) (string, error) {
 		return "", service.ErrConflict
 	}
 	d.cfg = c
+	d.status.LAN = demoLAN(c.LANListen) // nothing is bound: the demo only shows the setting
 	d.status.Events = append(d.status.Events, service.Event{At: time.Now(), Text: "Настройки изменены."})
 	return revision(c), nil
 }
@@ -258,19 +369,18 @@ func (d *demo) Hosts(context.Context) ([]service.HostInfo, error) {
 	return out, nil
 }
 
-func (d *demo) Catalog(_ context.Context, q string, limit int) ([]router.CatalogItem, error) {
-	all := []router.CatalogItem{
-		{Kind: router.KindGroup, ID: 2050, Short: "gaming", Long: "Gaming"},
-		{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"},
-		{Kind: router.KindGroup, ID: 2061, Short: "social-networks", Long: "Social networks"},
-	}
+func (d *demo) Catalog(_ context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error) {
+	all := append([]router.CatalogItem(nil), groups...)
 	for _, a := range apps {
-		all = append(all, router.CatalogItem{Kind: router.KindApplication, ID: a.t.ID, Short: a.short, Long: a.long, Group: a.group})
+		all = append(all, router.CatalogItem{Kind: router.KindApplication, ID: a.t.ID, Short: a.short, Long: a.long, Group: a.group, GroupID: groupID(a.group)})
 	}
-	var out []router.CatalogItem
+	out := []router.CatalogItem{}
 	q = strings.ToLower(q)
 	for _, it := range all {
-		if q == "" || strings.Contains(strings.ToLower(it.Short+" "+it.Long), q) {
+		if kind != "" && it.Kind != kind {
+			continue
+		}
+		if q == "" && it.Kind == router.KindGroup || q != "" && strings.Contains(strings.ToLower(it.Short+" "+it.Long), q) {
 			out = append(out, it)
 		}
 	}
@@ -293,8 +403,8 @@ func (d *demo) History(days int) (service.History, error) {
 		day := now.AddDate(0, 0, -i)
 		weekend := day.Weekday() == time.Saturday || day.Weekday() == time.Sunday
 		rec := store.DayRecord{Date: day.Format("2006-01-02"), Rules: map[string]store.RuleDay{}}
-		for k, r := range []string{"youtube", "games", "tiktok"} {
-			limit := map[string][2]int{"youtube": {120, 180}, "games": {60, 180}, "tiktok": {30, 60}}[r]
+		for k, r := range []string{"youtube", "games", "tiktok", "social"} {
+			limit := map[string][2]int{"youtube": {120, 180}, "games": {60, 180}, "tiktok": {30, 60}, "social": {60, 90}}[r]
 			l := limit[0]
 			if weekend {
 				l = limit[1]
@@ -302,8 +412,16 @@ func (d *demo) History(days int) (service.History, error) {
 			m := int(float64(l) * (0.45 + 0.6*wave(k, i)))
 			m = min(m, l)
 			t := int(float64(m) * (0.5 + 0.4*wave(k+9, i)))
-			rec.Rules[r] = store.RuleDay{Minutes: m, Hosts: map[string]int{tablet: t, phone: m - t}}
+			const perMin = 14_000_000
+			rec.Rules[r] = store.RuleDay{Minutes: m, Hosts: map[string]int{tablet: t, phone: m - t}, Bytes: int64(m) * perMin,
+				HostBytes: map[string]int64{tablet: int64(t) * perMin, phone: int64(m-t) * perMin}}
 		}
+		limitMB := int64(2048)
+		if weekend {
+			limitMB = 5120
+		}
+		b := min(int64(float64(limitMB*store.MiB)*(0.3+0.8*wave(7, i))), limitMB*store.MiB)
+		rec.Rules["downloads"] = store.RuleDay{Minutes: int(b / 40_000_000), Bytes: b, HostBytes: map[string]int64{tablet: b}}
 		h.Days = append(h.Days, rec)
 	}
 	h.Today = store.DayRecord{Date: now.Format("2006-01-02"), Rules: map[string]store.RuleDay{}}
@@ -312,7 +430,11 @@ func (d *demo) History(days int) (service.History, error) {
 		for _, m := range by {
 			sum += m
 		}
-		h.Today.Rules[r] = store.RuleDay{Minutes: sum, Hosts: by}
+		var bytes int64
+		for _, b := range bytesToday[r] {
+			bytes += b
+		}
+		h.Today.Rules[r] = store.RuleDay{Minutes: sum, Hosts: by, Bytes: bytes, HostBytes: bytesToday[r]}
 	}
 	return h, nil
 }
@@ -326,6 +448,65 @@ var pairs = []struct {
 	{tablet, 0, 9e6}, {tablet, 3, 1.2e6}, {tablet, 1, 2.5e6},
 	{phone, 2, 4e6}, {phone, 0, 3e6}, {phone, 5, 3e5},
 	{laptop, 6, 6e6}, {laptop, 5, 5e5}, {tv, 4, 1.4e7}, {guest, 0, 2e6},
+}
+
+// Journal is a made-up week of a typical schedule: windows open and close, limits run out, the IntelliQoS
+// window comes and goes, and once a bonus lifts a block.
+func (d *demo) Journal() service.Journal {
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	rule := func(id string) store.Rule {
+		for _, r := range d.cfg.Rules {
+			if r.ID == id {
+				return r
+			}
+		}
+		return store.Rule{ID: id}
+	}
+	var all []store.JournalEntry
+	at := func(day time.Time, hm string) int64 {
+		t, _ := time.ParseInLocation("2006-01-02 15:04", day.Format("2006-01-02")+" "+hm, day.Location())
+		return t.Unix()
+	}
+	ruleEntry := func(t int64, id, event, reason, prev, cause string, since int64) {
+		r := rule(id)
+		e := store.JournalEntry{At: t, Kind: store.JournalRule, Event: event, Rule: id, Name: r.Name, Group: r.Group,
+			Action: store.ActionBlock, Reason: reason, Prev: prev, Cause: cause, Since: since}
+		if r.Throttles() {
+			e.Action, e.Throttle = store.ActionThrottle, r.Throttle
+		}
+		all = append(all, e)
+	}
+	for i := store.JournalDays; i >= 0; i-- {
+		day, prev := today.AddDate(0, 0, -i), today.AddDate(0, 0, -i-1)
+		k := float64(i)
+		ruleEntry(at(day, "00:00"), "social", store.JournalOff, "", "limit", store.CauseDay, at(prev, "17:20"))
+		ruleEntry(at(day, "00:00"), "tiktok", store.JournalOff, "", "limit", store.CauseDay, at(prev, "19:40"))
+		ruleEntry(at(day, "07:00"), "youtube", store.JournalOff, "", "window", store.CauseWindow, at(prev, "22:00"))
+		all = append(all, store.JournalEntry{At: at(day, "09:00"), Kind: store.JournalQoS, Event: store.JournalOn, Category: "streaming", Priority: 7})
+		ruleEntry(at(day, "15:00"), "games", store.JournalOff, "", "window", store.CauseWindow, at(prev, "21:00"))
+		gamesOn := at(day, "16:00") + int64(wave(3, i)*3000)
+		ruleEntry(gamesOn, "games", store.JournalOn, "limit", "", "", 0)
+		ruleEntry(at(day, "17:20")+int64(wave(5, i)*1200), "social", store.JournalOn, "limit", "", "", 0)
+		all = append(all, store.JournalEntry{At: at(day, "18:00"), Kind: store.JournalQoS, Event: store.JournalOff, PrevPrio: 7,
+			Category: "streaming", Cause: store.CauseWindow, Since: at(day, "09:00")})
+		ruleEntry(at(day, "19:40"), "tiktok", store.JournalOn, "limit", "", "", 0)
+		if math.Mod(k, 3) == 1 { // a bonus: 15 more minutes
+			ruleEntry(at(day, "19:52"), "tiktok", store.JournalOff, "", "limit", store.CauseLimit, at(day, "19:40"))
+			ruleEntry(at(day, "20:07"), "tiktok", store.JournalOn, "limit", "", "", 0)
+		}
+		ruleEntry(at(day, "21:00"), "games", store.JournalChange, "window", "limit", "", 0)
+		ruleEntry(at(day, "22:00"), "youtube", store.JournalOn, "window", "", "", 0)
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].At < all[j].At })
+	cutoff := now.Unix() - store.JournalDays*24*3600
+	out := []store.JournalEntry{}
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].At <= now.Unix() && all[i].At >= cutoff {
+			out = append(out, all[i])
+		}
+	}
+	return service.Journal{Days: store.JournalDays, Entries: out}
 }
 
 func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traffic, error) {
@@ -344,7 +525,7 @@ func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traff
 	series := map[string]*service.TrafficSeries{}
 	var order []string
 	for i, p := range pairs {
-		if q.MAC != "" && p.mac != q.MAC || q.App != 0 && apps[p.app].t.ID != q.App {
+		if q.MAC != "" && p.mac != q.MAC || q.App != 0 && apps[p.app].t.ID != q.App || q.Group != 0 && groupID(apps[p.app].group) != q.Group {
 			continue
 		}
 		akey, aname, asub := app(i)
@@ -353,7 +534,7 @@ func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traff
 		case "host":
 			key, name, sub = p.mac, hostNames[p.mac], p.mac
 		case "group":
-			key, name = "group/"+asub, asub
+			key, name = "group/"+strconv.Itoa(groupID(asub)), asub
 			sub = ""
 		}
 		s := series[key]
@@ -386,7 +567,10 @@ func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traff
 		t.Hosts = append(t.Hosts, service.TrafficOption{ID: mac, Name: hostNames[mac], Sub: mac})
 	}
 	for _, a := range apps {
-		t.Apps = append(t.Apps, service.TrafficOption{ID: strconv.Itoa(a.t.ID), Name: a.long, Sub: a.group})
+		t.Apps = append(t.Apps, service.TrafficOption{ID: strconv.Itoa(a.t.ID), Name: a.long, Sub: a.group, Group: strconv.Itoa(groupID(a.group))})
+	}
+	for _, g := range groups {
+		t.Groups = append(t.Groups, service.TrafficOption{ID: strconv.Itoa(g.ID), Name: g.Long})
 	}
 	return t, nil
 }

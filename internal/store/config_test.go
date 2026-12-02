@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/diaskooo/app-quota-keenetic/internal/router"
 )
 
 const validConfig = `{
@@ -49,6 +51,7 @@ func TestParseConfigRejects(t *testing.T) {
 		mutate  func(string) string
 		wantErr string
 	}{
+		{"unknown mode", func(s string) string { return strings.Replace(s, `"version": 1`, `"version": 1, "mode": "block"`, 1) }, "mode"},
 		{"unknown field", func(s string) string { return strings.Replace(s, `"version": 1`, `"version": 1, "bogus": 1`, 1) }, "unknown field"},
 		{"missing group", func(s string) string { return strings.Replace(s, `"group": "kids"`, `"group": "nope"`, 1) }, `группа "nope" не существует`},
 		{"negative limit", func(s string) string { return strings.Replace(s, `"weekday": 120`, `"weekday": -1`, 1) }, "limit_min.weekday"},
@@ -68,6 +71,55 @@ func TestParseConfigRejects(t *testing.T) {
 		{"target name unusable in CLI", func(s string) string {
 			return strings.Replace(s, `"short": "youtube-kids"`, `"short": "Keenetic Cloud"`, 1)
 		}, "нельзя использовать в профиле"},
+		{"application inside a chosen category", func(s string) string {
+			return strings.Replace(s, `{"kind": "application", "id": 2087, "short": "youtube-kids"}`,
+				`{"kind": "application", "id": 2087, "short": "youtube-kids", "group": 2056}, {"kind": "group", "id": 2056, "short": "streaming"}`, 1)
+		}, `приложение "youtube-kids" уже входит в выбранную категорию "streaming"`},
+		{"group field on a category", func(s string) string {
+			return strings.Replace(s, `{"kind": "application", "id": 2087, "short": "youtube-kids"}`,
+				`{"kind": "group", "id": 2056, "short": "streaming", "group": 2056}`, 1)
+		}, "не может быть поля group"},
+		{"limit_mb over 1 TiB", func(s string) string {
+			return strings.Replace(s, `"limit_min": {"weekday": 120, "weekend": 120}`, `"limit_mb": {"weekday": 2048, "weekend": 1048577}`, 1)
+		}, "limit_mb.weekend должно быть от 0 до 1048576"},
+		{"nothing limited", func(s string) string {
+			s = strings.Replace(s, `"limit_min": {"weekday": 120, "weekend": 120},`, ``, 1)
+			return strings.Replace(s, `"windows": [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "07:00", "to": "22:00"}]`, `"windows": []`, 1)
+		}, "правило ничего не ограничивает"},
+		{"unknown action", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "action": "slow",`, 1)
+		}, `неизвестное действие "slow"`},
+		{"throttle without speed", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "action": "throttle",`, 1)
+		}, "нужна скорость throttle_kbps"},
+		{"throttle too slow", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "action": "throttle", "throttle_kbps": {"down": 32},`, 1)
+		}, "throttle_kbps.down должно быть от 64 до 100000"},
+		{"throttle upload too fast", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "action": "throttle", "throttle_kbps": {"down": 1024, "up": 200000},`, 1)
+		}, "throttle_kbps.up должно быть 0"},
+		{"speed on a blocking rule", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "throttle_kbps": {"down": 1024},`, 1)
+		}, `throttle_kbps задаётся только для action "throttle"`},
+		{"qos unknown group", func(s string) string {
+			return withQoS(s, `{"category": "video", "priority": 7, "enabled": true, "windows": [`+workHours+`]}`)
+		},
+			`неизвестная группа приложений "video"`},
+		{"qos priority out of range", func(s string) string {
+			return withQoS(s, `{"category": "streaming", "priority": 8, "enabled": true, "windows": [`+workHours+`]}`)
+		},
+			"priority должно быть от 1 до 7"},
+		{"qos without windows", func(s string) string {
+			return withQoS(s, `{"category": "streaming", "priority": 7, "enabled": true, "windows": []}`)
+		},
+			"не заданы интервалы времени"},
+		{"qos bad window", func(s string) string {
+			return withQoS(s, `{"category": "streaming", "priority": 7, "enabled": true, "windows": [{"days": ["mon"], "from": "9:00", "to": "18:00"}]}`)
+		}, "qos[0] (streaming) windows[0]: from должно быть HH:MM"},
+		{"qos group twice", func(s string) string {
+			e := `{"category": "streaming", "priority": 7, "enabled": true, "windows": [` + workHours + `]}`
+			return withQoS(s, e+", "+e)
+		}, "группа повторяется"},
 		{"bad target kind", func(s string) string {
 			return strings.Replace(s, `"kind": "application", "id": 28`, `"kind": "app", "id": 28`, 1)
 		}, `неизвестный тип цели "app"`},
@@ -77,6 +129,18 @@ func TestParseConfigRejects(t *testing.T) {
 		{"listen not loopback", func(s string) string {
 			return strings.Replace(s, `"version": 1`, `"version": 1, "listen": "0.0.0.0:8091"`, 1)
 		}, "только 127.0.0.1"},
+		{"lan_listen on all interfaces", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "lan_listen": "0.0.0.0:8091"`, 1)
+		}, "lan_listen: нужен частный IPv4"},
+		{"lan_listen public address", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "lan_listen": "203.0.113.5:8091"`, 1)
+		}, "lan_listen: нужен частный IPv4"},
+		{"lan_listen without port", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "lan_listen": "192.168.1.1"`, 1)
+		}, "lan_listen: ожидается \"auto\", \"off\" или адрес"},
+		{"lan_listen host name", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "lan_listen": "my.router:8091"`, 1)
+		}, "lan_listen: ожидается \"auto\", \"off\" или адрес"},
 		{"tiny rule threshold", func(s string) string {
 			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "threshold_bytes": 10,`, 1)
 		}, "threshold_bytes минимум"},
@@ -88,6 +152,46 @@ func TestParseConfigRejects(t *testing.T) {
 				t.Errorf("err = %v, want containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestParseConfigAllowsApplicationOfAnotherCategory(t *testing.T) {
+	cfg := strings.Replace(validConfig, `{"kind": "application", "id": 2087, "short": "youtube-kids"}`,
+		`{"kind": "application", "id": 2087, "short": "youtube-kids", "group": 2056}, {"kind": "group", "id": 2050, "short": "gaming"}`, 1)
+	c, err := ParseConfig([]byte(cfg))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if got := c.Rules[0].Targets[1].Group; got != 2056 {
+		t.Errorf("target group = %d, want 2056 kept", got)
+	}
+}
+
+func TestParseConfigTrafficLimitWithoutTimeLimit(t *testing.T) {
+	cfg := strings.Replace(validConfig, `"limit_min": {"weekday": 120, "weekend": 120}`, `"limit_mb": {"weekday": 2048, "weekend": 4096}`, 1)
+	c, err := ParseConfig([]byte(cfg))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if r := c.Rules[0]; r.LimitMin != nil || r.LimitMB == nil || *r.LimitMB != (Limits{Weekday: 2048, Weekend: 4096}) {
+		t.Errorf("limits: min %v, mb %v", r.LimitMin, r.LimitMB)
+	}
+}
+
+func TestParseConfigLANListen(t *testing.T) {
+	c, err := ParseConfig([]byte(validConfig))
+	if err != nil || c.LANListen != LANAuto {
+		t.Fatalf("default lan_listen = %q (%v), want %q", c.LANListen, err, LANAuto)
+	}
+	for _, addr := range []string{"192.168.1.1:8091", "10.0.0.1:80", "172.16.5.1:8091", LANAuto, LANOff} {
+		raw := strings.Replace(validConfig, `"version": 1`, `"version": 1, "lan_listen": "`+addr+`"`, 1)
+		c, err := ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", addr, err)
+		}
+		if c.LANListen != addr || c.Listen != DefaultListen {
+			t.Errorf("%s: lan_listen = %q, listen = %q", addr, c.LANListen, c.Listen)
+		}
 	}
 }
 
@@ -134,5 +238,97 @@ func TestSaveConfigAtomicAndKeepsOldOnInvalid(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	if len(entries) != 1 {
 		t.Errorf("temp files left behind: %v", entries)
+	}
+}
+
+func TestParseConfigThrottleAlways(t *testing.T) {
+	// a throttle rule without limits and windows slows the devices down all the time
+	cfg := strings.Replace(validConfig, `"limit_min": {"weekday": 120, "weekend": 120},`, `"action": "throttle", "throttle_kbps": {"down": 2048, "up": 512},`, 1)
+	cfg = strings.Replace(cfg, `"windows": [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "07:00", "to": "22:00"}]`, `"windows": []`, 1)
+	c, err := ParseConfig([]byte(cfg))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	r := c.Rules[0]
+	if !r.Throttles() || r.Throttle.Shape() != (router.Shape{Rate: 2048, Upstream: 512}) {
+		t.Errorf("rule: %+v", r)
+	}
+}
+
+func TestParseConfigAllTraffic(t *testing.T) {
+	const appTargets = `{"kind": "application", "id": 28, "short": "youtube"},
+      {"kind": "application", "id": 2087, "short": "youtube-kids"}`
+	// "500 MB of all traffic a day, then 128 kbit/s"
+	allTraffic := func(targets, action string) string {
+		s := strings.Replace(validConfig, appTargets, targets, 1)
+		return strings.Replace(s, `"limit_min": {"weekday": 120, "weekend": 120},`, `"limit_mb": {"weekday": 500, "weekend": 500}, `+action, 1)
+	}
+	const throttle = `"action": "throttle", "throttle_kbps": {"down": 128},`
+
+	c, err := ParseConfig([]byte(allTraffic(`{"kind": "host"}`, throttle)))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if r := c.Rules[0]; !r.AllTraffic() || !r.Throttles() || r.Targets[0].RouterTarget() != (router.Target{Kind: router.KindHost}) {
+		t.Errorf("rule: %+v", r)
+	}
+
+	tests := []struct {
+		name, cfg, wantErr string
+	}{
+		{"with applications", allTraffic(`{"kind": "host"}, {"kind": "application", "id": 28, "short": "youtube"}`, throttle), "уберите их из правила"},
+		{"block action", allTraffic(`{"kind": "host"}`, ``), `только действие "throttle"`},
+		{"explicit block action", allTraffic(`{"kind": "host"}`, `"action": "block",`), `только действие "throttle"`},
+		{"id or short", allTraffic(`{"kind": "host", "id": 1, "short": "all"}`, throttle), "не бывает id, short и group"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseConfig([]byte(tt.cfg))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+const workHours = `{"days": ["mon","tue","wed","thu","fri"], "from": "09:00", "to": "18:00"}`
+
+func withQoS(s, entries string) string {
+	return strings.Replace(s, `"version": 1`, `"version": 1, "qos": [`+entries+`]`, 1)
+}
+
+func TestParseConfigQoS(t *testing.T) {
+	c, err := ParseConfig([]byte(withQoS(validConfig, `{"category": "streaming", "priority": 7, "enabled": true, "windows": [`+workHours+`]}`)))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if len(c.QoS) != 1 || c.QoS[0].Category != "streaming" || c.QoS[0].Priority != 7 || !c.QoS[0].Enabled || len(c.QoS[0].Windows) != 1 {
+		t.Errorf("qos: %+v", c.QoS)
+	}
+}
+
+func TestEnsureConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "etc", "appquota", "config.json")
+	created, err := EnsureConfig(path)
+	if err != nil || !created {
+		t.Fatalf("EnsureConfig on a new installation = %v, %v; want created", created, err)
+	}
+	c, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("created config does not load: %v", err)
+	}
+	if c.Mode != ModeDryRun || !c.Enabled || len(c.Groups) != 0 || len(c.Rules) != 0 {
+		t.Errorf("created config = %+v, want empty, enabled, dry-run", c)
+	}
+
+	c.Mode = ModeRun
+	if err := SaveConfig(path, c); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := EnsureConfig(path); err != nil || created {
+		t.Fatalf("EnsureConfig over an existing config = %v, %v; want untouched", created, err)
+	}
+	if c, _ := LoadConfig(path); c.Mode != ModeRun {
+		t.Errorf("existing config overwritten: mode %q", c.Mode)
 	}
 }

@@ -15,3 +15,5 @@ coverage.*
 
 # router backups (contain secrets)
 /backup/
+
+/tmp

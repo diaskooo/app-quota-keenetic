@@ -72,7 +72,7 @@ func TestCatalogStreamsRealAnswer(t *testing.T) {
 	if nApps != 3699 || nGroups != 52 {
 		t.Errorf("apps=%d groups=%d, want 3699/52", nApps, nGroups)
 	}
-	if youtube != (CatalogItem{Kind: KindApplication, ID: 28, Short: "youtube", Long: "YouTube", Group: "Streaming"}) {
+	if youtube != (CatalogItem{Kind: KindApplication, ID: 28, Short: "youtube", Long: "YouTube", Group: "Streaming", GroupID: 2056}) {
 		t.Errorf("youtube = %+v", youtube)
 	}
 	if streaming != (CatalogItem{Kind: KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"}) {

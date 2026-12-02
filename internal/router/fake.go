@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -10,7 +11,7 @@ import (
 
 // Fake is an in-memory Router for tests. Data maps a (MAC, target, detail) to the points to return;
 // a query without data comes back as Missing. Fail makes the listed queries return an error.
-// Exec interprets the filter/service commands the service issues and applies them to St, so a following
+// Exec interprets the filter/speed-limit/service commands the service issues and applies them to St, so a following
 // State call sees the result — like the real router.
 type Fake struct {
 	mu      sync.Mutex
@@ -29,13 +30,20 @@ type Fake struct {
 	Items        []CatalogItem
 	CatalogErr   error
 	CatalogCalls int
+
+	Users   map[string]string   // login -> password for Authenticate
+	Tags    map[string][]string // login -> access tags for UserTags
+	AuthErr error               // router unreachable during Authenticate / UserTags
+
+	ProxyErr error // SetProxy fails
 }
 
 // NewFake returns an empty fake.
 func NewFake() *Fake {
 	return &Fake{
 		Data: map[Query][]Point{}, Fail: map[Query]error{}, FailCmd: map[string]error{},
-		St: State{Filter: FilterConfig{Profiles: map[string]*Profile{}, Hosts: map[string][]string{}, Interfaces: map[string]string{}}},
+		St: State{Filter: FilterConfig{Profiles: map[string]*Profile{}, Hosts: map[string][]string{}, Interfaces: map[string]string{}},
+			Shapes: map[string]Shape{}, QoS: map[string]int{}},
 	}
 }
 
@@ -45,6 +53,9 @@ func (f *Fake) State(ctx context.Context) (State, error) {
 	defer f.mu.Unlock()
 	st := f.St
 	st.Filter = f.St.Filter.Clone()
+	st.Shapes = CloneShapes(f.St.Shapes)
+	st.QoS = maps.Clone(f.St.QoS)
+	st.Proxies = maps.Clone(f.St.Proxies)
 	return st, f.StErr
 }
 
@@ -92,12 +103,48 @@ func (f *Fake) Exec(ctx context.Context, cmds []string) ([]ExecResult, error) {
 		case "service ntce":
 			f.St.NTCE.ServiceEnabled = true
 			continue
+		case "no ntce stats disable":
+			f.St.NTCE.StatsEnabled = true
+			continue
+		}
+		if IsQoSCommand(c) {
+			if f.St.QoS == nil {
+				f.St.QoS = map[string]int{}
+			}
+			out[i].Err = ApplyQoSCommand(f.St.QoS, c)
+			continue
+		}
+		if IsShapeCommand(c) {
+			if f.St.Shapes == nil {
+				f.St.Shapes = map[string]Shape{}
+			}
+			out[i].Err = ApplyShapeCommand(f.St.Shapes, c)
+			continue
 		}
 		if err := ApplyFilterCommand(&f.St.Filter, c); err != nil {
 			out[i].Err = err
 		}
 	}
 	return out, nil
+}
+
+// SetProxy implements Router: changes St.Proxies (ProxyErr fails the call) and counts the save.
+func (f *Fake) SetProxy(ctx context.Context, name string, p *Proxy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ProxyErr != nil {
+		return f.ProxyErr
+	}
+	if f.St.Proxies == nil {
+		f.St.Proxies = map[string]Proxy{}
+	}
+	if p == nil {
+		delete(f.St.Proxies, name)
+	} else {
+		f.St.Proxies[name] = *p
+	}
+	f.Saves++
+	return nil
 }
 
 // Hosts implements Router.
@@ -116,6 +163,29 @@ func (f *Fake) Catalog(ctx context.Context) ([]CatalogItem, error) {
 		return nil, f.CatalogErr
 	}
 	return append([]CatalogItem(nil), f.Items...), nil
+}
+
+// Authenticate implements Router.
+func (f *Fake) Authenticate(ctx context.Context, login, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.AuthErr != nil {
+		return f.AuthErr
+	}
+	if p, ok := f.Users[login]; !ok || p != password {
+		return ErrBadCredentials
+	}
+	return nil
+}
+
+// UserTags implements Router.
+func (f *Fake) UserTags(ctx context.Context, login string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.AuthErr != nil {
+		return nil, f.AuthErr
+	}
+	return append([]string(nil), f.Tags[login]...), nil
 }
 
 // Clone returns a deep copy.

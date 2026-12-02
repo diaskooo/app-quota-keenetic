@@ -15,7 +15,6 @@ if [ -x "$BIN" ]; then
 fi
 
 ndmc -c "no ip http proxy appquota" >/dev/null 2>&1
-ndmc -c "no ip http proxy appquota-lan" >/dev/null 2>&1
 ndmc -c "system configuration save" >/dev/null 2>&1
 
 rm -f "$INIT" "$BIN"
