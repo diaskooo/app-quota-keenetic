@@ -204,7 +204,7 @@ function viewToday() {
     out.push(h('div', { class: 'card' },
       h('div', { class: 'row between' }, h('div', { class: 'title' }, 'Приоритеты приложений'), h('span', { class: 'chip status warn' }, 'по расписанию')),
       h('ul', { class: 'hosts' }, qos.map(q => h('li', {}, h('span', {}, (QOS_CAT[q.category] || [q.category])[0]), h('span', {}, qosPrio(q.priority))))),
-      h('div', { class: 'muted' }, 'Для всей сети, пока идёт интервал; потом вернётся прежний приоритет. Скорость не ограничивается: приоритет решает, кого роутер обслуживает первым, когда канал загружен.')));
+      h('div', { class: 'muted' }, 'Для всей сети, пока идёт интервал; потом вернётся прежний порядок групп. Скорость не ограничивается: приоритет решает, кого роутер обслуживает первым, когда канал загружен.')));
   }
   out.push(...strangers());
   if ((st.events || []).length) {
@@ -1056,7 +1056,7 @@ function qosCard() {
       h('select', { onchange: e => { d.category = e.target.value; render(); } }, cats.map(c => h('option', { value: c, selected: c === d.category ? 'selected' : null }, QOS_CAT[c][0]))),
       h('label', { class: 'field' }, 'Приоритет в эти часы'),
       h('select', { onchange: e => { d.priority = +e.target.value; } }, [1, 2, 3, 4, 5, 6, 7].map(p => h('option', { value: p, selected: p === d.priority ? 'selected' : null }, qosPrio(p)))),
-      h('div', { class: 'muted' }, `По умолчанию у группы — ${qosPrio(QOS_CAT[d.category][1])}. Вне интервалов действует приоритет, заданный в веб-интерфейсе роутера.`),
+      h('div', { class: 'muted' }, `По умолчанию у группы — ${qosPrio(QOS_CAT[d.category][1])}. Приоритеты — это порядок групп: группа встаёт на это место, остальные сдвигаются, сохраняя свой порядок. Вне интервалов действует порядок, заданный в веб-интерфейсе роутера.`),
       h('label', { class: 'field' }, 'Когда'),
       windowsEditor(d.windows, { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '09:00', to: '18:00' }),
       d.err ? h('div', { class: 'err' }, d.err) : null,

@@ -2,6 +2,7 @@ package router
 
 import (
 	"maps"
+	"slices"
 	"testing"
 )
 
@@ -25,10 +26,18 @@ func TestParseQoS(t *testing.T) {
 	}
 }
 
-func TestApplyQoSCommand(t *testing.T) {
+func TestApplyQoSCommandSwaps(t *testing.T) {
+	// as on the router: streaming to 7 swaps it with filetransfering, which gets streaming's 3
 	m := map[string]int{}
-	if err := ApplyQoSCommand(m, QoSCommand("streaming", 7)); err != nil || m["streaming"] != 7 {
-		t.Fatalf("set: %v %v", err, m)
+	if err := ApplyQoSCommand(m, QoSCommand("streaming", 7)); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"calling": 1, "gaming": 2, "filetransfering": 3, "work": 4, "surfing": 5, "other": 6, "streaming": 7}
+	if !maps.Equal(m, want) {
+		t.Errorf("after swap: %v", m)
+	}
+	if got := QoSOrder(m); !slices.Equal(got, []string{"calling", "gaming", "filetransfering", "work", "surfing", "other", "streaming"}) {
+		t.Errorf("order: %v", got)
 	}
 	for _, bad := range []string{"ntce qos category streaming priority 8", "ntce qos category video priority 3", "ntce qos enable"} {
 		if err := ApplyQoSCommand(m, bad); err == nil {
@@ -37,5 +46,11 @@ func TestApplyQoSCommand(t *testing.T) {
 	}
 	if got := ParseQoS([]string{"ntce", " " + QoSCommand("streaming", 7)[len("ntce "):]}); got["streaming"] != 7 {
 		t.Errorf("round trip: %v", got)
+	}
+}
+
+func TestQoSOrderDefaults(t *testing.T) {
+	if got := QoSOrder(nil); !slices.Equal(got, []string{"calling", "gaming", "streaming", "work", "surfing", "other", "filetransfering"}) {
+		t.Errorf("default order: %v", got)
 	}
 }

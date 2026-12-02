@@ -2,6 +2,7 @@ package router
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -12,8 +13,11 @@ import (
 //	ntce qos category <groupset> priority <1–7>
 //
 // 1 is served first, 7 last; priorities matter only while the channel is congested, they do not limit speed.
-// In running-config the line sits in the "ntce" block (" qos category … priority …"); a groupset at its
-// default priority may have no line at all.
+//
+// Verified on KeeneticOS 5.02 (check П9): the priorities are a permutation — setting a groupset to a priority
+// swaps it with the groupset that had it ("streaming 7" puts filetransfering at streaming's old 3); running-config
+// lists all seven in the "ntce" block (" qos category … priority …"), defaults too; there is no "no" form;
+// a priority out of range is an error.
 
 // QoSCategory is an IntelliQoS groupset and its factory priority.
 type QoSCategory struct {
@@ -40,6 +44,17 @@ func QoSDefault(cat string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// QoSOrder is the groupsets from first served to last for the configured priorities (a groupset without a
+// line has its default; ties keep the factory order).
+func QoSOrder(cur map[string]int) []string {
+	out := make([]string, 0, len(QoSCategories))
+	for _, c := range QoSCategories {
+		out = append(out, c.ID)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return QoSPriority(cur, out[i]) < QoSPriority(cur, out[j]) })
+	return out
 }
 
 // QoSPriority is the priority a groupset has: the configured one or its default.
@@ -95,7 +110,8 @@ func parseQoS(f []string) (string, int, bool) {
 // IsQoSCommand reports whether cmd sets a groupset priority.
 func IsQoSCommand(cmd string) bool { return strings.HasPrefix(cmd, "ntce qos ") }
 
-// ApplyQoSCommand interprets "ntce qos category <groupset> priority <n>" (for fakes).
+// ApplyQoSCommand interprets "ntce qos category <groupset> priority <n>" as the router does (for fakes):
+// the groupset that had priority n gets the old priority of <groupset>.
 func ApplyQoSCommand(m map[string]int, cmd string) error {
 	f := fields(cmd)
 	if len(f) < 1 || f[0] != "ntce" {
@@ -107,6 +123,16 @@ func ApplyQoSCommand(m map[string]int, cmd string) error {
 	}
 	if _, known := QoSDefault(cat); !known || p < QoSTop || p > QoSBottom {
 		return fmt.Errorf("invalid qos command %q", cmd)
+	}
+	for _, c := range QoSCategories {
+		if _, ok := m[c.ID]; !ok {
+			m[c.ID] = c.Default
+		}
+	}
+	for other, op := range m {
+		if op == p && other != cat {
+			m[other] = m[cat]
+		}
 	}
 	m[cat] = p
 	return nil

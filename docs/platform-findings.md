@@ -136,3 +136,14 @@
 - IntelliQoS: `ntce qos category <calling|gaming|streaming|work|surfing|other|filetransfering> priority <1–7>`.
 - RCI-узлы `ip/traffic-shape/host`, `ip/traffic-shape/unknown-host`, `interface/Home/traffic-shape`, `ntce/upstream` существуют.
 - Подробно и выводы: `docs/research-filters.md`.
+
+## Лимит скорости устройства и приоритеты IntelliQoS: запись (2026-12-02)
+Временные изменения без `system configuration save`, исходное состояние возвращено.
+- `ip traffic-shape host 02:00:00:00:00:01 rate 2048 asymmetric 512` → в `running-config` та же строка,
+  RCI `/rci/ip/traffic-shape/host` → `[{"mac": …, "rate": 2048, "upstream-rate": 512}]`. Команда без `asymmetric`
+  заменяет лимит целиком; `no ip traffic-shape host <mac>` снимает; `no` для хоста без лимита — «No rate limit exists
+  for host», без ошибки.
+- `ntce qos category <группа> priority <n>`: приоритеты — перестановка, команда **меняет группы местами**
+  (`streaming priority 7` → у filetransfering становится 3). В блоке `ntce` всегда все 7 строк ` qos category … priority …`;
+  RCI `/rci/ntce/qos` → `{"category": [{"category": "calling", "priority": 1}, …]}`. Формы `no` нет; 8 — ошибка
+  «priority value must be in [1..6] range» (при этом 7 принимается).

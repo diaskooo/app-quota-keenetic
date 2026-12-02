@@ -2,11 +2,21 @@ package service
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/diaskooo/app-quota-keenetic/internal/router"
 	"github.com/diaskooo/app-quota-keenetic/internal/store"
+)
+
+var (
+	factoryOrder = []string{"calling", "gaming", "streaming", "work", "surfing", "other", "filetransfering"}
+	// ownerOrder: the owner put remote work above streaming in the router's web interface
+	ownerOrder = []string{"calling", "gaming", "work", "streaming", "surfing", "other", "filetransfering"}
+	// streaming served last, the others keep their order
+	ownerStreamingLast = []string{"calling", "gaming", "work", "surfing", "other", "filetransfering", "streaming"}
 )
 
 // qosConfig: video and music streaming served last on weekdays 09:00–18:00 (an office).
@@ -21,10 +31,21 @@ func qosConfig(t *testing.T) *store.Config {
 	return c
 }
 
-func newQoSHarness(t *testing.T, mode string, start time.Time, own map[string]int) *harness {
+// prioritiesOf is the router's configuration for an order (running-config lists all seven).
+func prioritiesOf(order []string) map[string]int {
+	m := map[string]int{}
+	for i, c := range order {
+		m[c] = i + 1
+	}
+	return m
+}
+
+func newQoSHarness(t *testing.T, mode string, start time.Time, own []string) *harness {
 	t.Helper()
 	h := newHarnessMode(t, mode, start, qosConfig(t), map[string]func(time.Time) bool{})
-	h.r.qos = own
+	if own != nil {
+		h.r.qos = prioritiesOf(own)
+	}
 	return h
 }
 
@@ -37,83 +58,99 @@ func qosStatus(t *testing.T, s *Service) QoSStatus {
 	return st.QoS[0]
 }
 
+func checkOrder(t *testing.T, h *harness, want []string, when string) {
+	t.Helper()
+	if got := router.QoSOrder(h.r.qos); !slices.Equal(got, want) {
+		t.Errorf("%s: order %v, want %v", when, got, want)
+	}
+}
+
 func TestQoSScheduleLowersAndPutsBack(t *testing.T) {
-	h := newQoSHarness(t, ModeRun, tue.Add(8*time.Hour), map[string]int{"streaming": 4, "gaming": 1})
+	h := newQoSHarness(t, ModeRun, tue.Add(8*time.Hour), ownerOrder)
 	h.runUntil(t, tue.Add(8*time.Hour+55*time.Minute), 5*time.Minute)
 	if len(h.r.execs) != 0 || qosStatus(t, h.svc).Active {
 		t.Fatalf("before the window: execs %q, status %+v", h.r.execs, qosStatus(t, h.svc))
 	}
 
 	h.step(t, 5*time.Minute) // 09:00
-	if h.r.qos["streaming"] != 7 || h.r.qos["gaming"] != 1 || !qosStatus(t, h.svc).Active {
-		t.Fatalf("in the window: %v, %+v", h.r.qos, qosStatus(t, h.svc))
+	checkOrder(t, h, ownerStreamingLast, "in the window")
+	if !qosStatus(t, h.svc).Active {
+		t.Errorf("status: %+v", qosStatus(t, h.svc))
 	}
+	// saved before the commands (still pending on disk until the next state save), settled in memory
 	st, err := store.LoadState(h.paths.State)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := st.QoS["streaming"]; l.Set != 7 || l.Orig != 4 {
+	if l := st.QoS; l == nil || !slices.Equal(l.Set, ownerStreamingLast) || !slices.Equal(l.Orig, ownerOrder) {
 		t.Errorf("lease on disk: %+v", l)
 	}
+	if l := h.svc.st.QoS; l == nil || l.Pending {
+		t.Errorf("lease: %+v", l)
+	}
 
+	execs := len(h.r.execs)
+	h.runUntil(t, tue.Add(17*time.Hour+55*time.Minute), 5*time.Minute)
+	if len(h.r.execs) != execs {
+		t.Errorf("commands while held: %q", h.r.execs[execs:])
+	}
 	h.runUntil(t, tue.Add(18*time.Hour+5*time.Minute), 5*time.Minute)
-	if h.r.qos["streaming"] != 4 || qosStatus(t, h.svc).Active || len(h.svc.st.QoS) != 0 {
-		t.Errorf("after the window: %v, leases %+v", h.r.qos, h.svc.st.QoS)
+	checkOrder(t, h, ownerOrder, "after the window")
+	if qosStatus(t, h.svc).Active || h.svc.st.QoS != nil {
+		t.Errorf("after the window: status %+v, lease %+v", qosStatus(t, h.svc), h.svc.st.QoS)
 	}
 }
 
-func TestQoSDefaultPriorityPutBack(t *testing.T) {
-	// the owner never changed priorities: the factory one (streaming 3) comes back
+func TestQoSDefaultOrderPutBack(t *testing.T) {
+	// the owner never changed priorities: the factory order comes back
 	h := newQoSHarness(t, ModeRun, tue.Add(10*time.Hour), nil)
 	h.step(t, 0)
-	if h.r.qos["streaming"] != 7 {
-		t.Fatalf("in the window: %v", h.r.qos)
-	}
+	checkOrder(t, h, []string{"calling", "gaming", "work", "surfing", "other", "filetransfering", "streaming"}, "in the window")
 	h.svc.SetPaused(true) // pause lifts every restriction, priorities too
 	h.step(t, time.Minute)
-	if p := router.QoSPriority(h.r.qos, "streaming"); p != 3 {
-		t.Errorf("paused: streaming %d, want default 3", p)
-	}
+	checkOrder(t, h, factoryOrder, "paused")
 	h.svc.SetPaused(false)
 	h.step(t, time.Minute)
-	if h.r.qos["streaming"] != 7 {
-		t.Errorf("unpaused: %v", h.r.qos)
+	if p := router.QoSPriority(h.r.qos, "streaming"); p != 7 {
+		t.Errorf("unpaused: streaming %d", p)
 	}
 }
 
 func TestQoSOwnerEditDuringWindowKept(t *testing.T) {
-	h := newQoSHarness(t, ModeRun, tue.Add(10*time.Hour), map[string]int{"streaming": 4})
+	h := newQoSHarness(t, ModeRun, tue.Add(10*time.Hour), ownerOrder)
 	h.step(t, 0)
-	h.r.qos["streaming"] = 2 // the owner moves streaming up in the router's web interface
+	// the owner moves streaming to 2 in the router's web interface: the router swaps it with gaming
+	if err := router.ApplyQoSCommand(h.r.qos, router.QoSCommand("streaming", 2)); err != nil {
+		t.Fatal(err)
+	}
+	edited := router.QoSOrder(h.r.qos)
 	h.step(t, 5*time.Minute)
-	if h.r.qos["streaming"] != 7 {
+	if p := router.QoSPriority(h.r.qos, "streaming"); p != 7 {
 		t.Fatalf("schedule must hold in its window: %v", h.r.qos)
 	}
 	h.runUntil(t, tue.Add(18*time.Hour+5*time.Minute), 30*time.Minute)
-	if h.r.qos["streaming"] != 2 {
-		t.Errorf("after the window: %v, want the owner's edit 2", h.r.qos)
-	}
+	checkOrder(t, h, edited, "after the window (the owner's edit)")
 }
 
 func TestQoSFailedCommandRetriedAndUninstallPutsBack(t *testing.T) {
-	h := newQoSHarness(t, ModeRun, tue.Add(10*time.Hour), map[string]int{"streaming": 4})
-	cmd := router.QoSCommand("streaming", 7)
-	h.r.failExec[cmd] = true
+	h := newQoSHarness(t, ModeRun, tue.Add(10*time.Hour), ownerOrder)
+	// the reorder takes several swaps; the last one fails, leaving the router half-way
+	fail := router.QoSCommand("filetransfering", 6)
+	h.r.failExec[fail] = true
 	h.step(t, 0)
-	if h.svc.Status().EnforceError == "" || h.r.qos["streaming"] != 4 {
-		t.Fatalf("failure: %q, %v", h.svc.Status().EnforceError, h.r.qos)
+	if h.svc.Status().EnforceError == "" || h.svc.st.QoS == nil || !h.svc.st.QoS.Pending {
+		t.Fatalf("failure: %q, lease %+v", h.svc.Status().EnforceError, h.svc.st.QoS)
 	}
-	delete(h.r.failExec, cmd)
+	delete(h.r.failExec, fail)
 	h.step(t, 5*time.Minute)
-	if h.r.qos["streaming"] != 7 || h.svc.Status().EnforceError != "" {
-		t.Fatalf("retry: %v, %q", h.r.qos, h.svc.Status().EnforceError)
+	checkOrder(t, h, ownerStreamingLast, "retry")
+	if h.svc.Status().EnforceError != "" || h.svc.st.QoS.Pending {
+		t.Fatalf("retry: %q, lease %+v", h.svc.Status().EnforceError, h.svc.st.QoS)
 	}
 	if err := h.svc.Uninstall(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if h.r.qos["streaming"] != 4 {
-		t.Errorf("after uninstall: %v", h.r.qos)
-	}
+	checkOrder(t, h, ownerOrder, "after uninstall")
 	execs := len(h.r.execs)
 	h.step(t, 5*time.Minute)
 	if len(h.r.execs) != execs {
@@ -125,7 +162,16 @@ func TestQoSDryRunOnlyReports(t *testing.T) {
 	h := newQoSHarness(t, ModeDryRun, tue.Add(10*time.Hour), nil)
 	h.step(t, 0)
 	st := h.svc.Status()
-	if len(h.r.execs) != 0 || len(st.Pending) != 1 || st.Pending[0] != router.QoSCommand("streaming", 7) {
-		t.Errorf("execs %q, pending %q", h.r.execs, st.Pending)
+	if len(h.r.execs) != 0 || len(st.Pending) == 0 {
+		t.Fatalf("execs %q, pending %q", h.r.execs, st.Pending)
+	}
+	m := maps.Clone(prioritiesOf(factoryOrder))
+	for _, c := range st.Pending {
+		if err := router.ApplyQoSCommand(m, c); err != nil {
+			t.Fatalf("pending %q: %v", c, err)
+		}
+	}
+	if p := m["streaming"]; p != 7 || h.svc.st.QoS != nil {
+		t.Errorf("pending %q gives %v, lease %+v", st.Pending, m, h.svc.st.QoS)
 	}
 }
