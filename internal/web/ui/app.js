@@ -419,14 +419,19 @@ function categoryName(id, fallback) {
   const g = (CAT.groups || []).find(x => x.id === id);
   return g ? catName(g) : fallback;
 }
-function targetLabel(t) { return t.kind === 'group' ? 'категория: ' + categoryName(t.id, t.short) : t.short; }
+function targetLabel(t) {
+  if (t.kind === 'host') return 'весь трафик';
+  return t.kind === 'group' ? 'категория: ' + categoryName(t.id, t.short) : t.short;
+}
+const ALL_TRAFFIC = { kind: 'host' };
+function isAllTraffic(r) { return (r.targets || []).some(t => t.kind === 'host'); }
 
 let searchTimer, searchSeq = 0;
 function viewRuleEditor() {
   const d = S.draft;
   ensureCategories();
   const groups = d.targets.filter(t => t.kind === 'group');
-  const apps = d.targets.filter(t => t.kind !== 'group');
+  const apps = d.targets.filter(t => t.kind === 'application');
   const chosen = new Set(groups.map(t => t.id));
   const chip = (t, label) => h('span', { class: 'chip' }, label,
     h('button', { 'aria-label': 'Убрать ' + label, onclick: () => { d.targets = d.targets.filter(x => x !== t); render(); } }, '×'));
@@ -477,7 +482,8 @@ function viewRuleEditor() {
   ];
 
   // what happens while the rule is in force: block its applications or slow the devices down
-  const throttle = d.action === 'throttle';
+  const allTraffic = isAllTraffic(d);
+  const throttle = allTraffic || d.action === 'throttle';
   const rateSelect = (key, label, allowSame) => {
     const cur = d.throttle_kbps[key] || 0;
     const opts = RATES.includes(cur) || !cur ? RATES : [cur, ...RATES].sort((a, b) => a - b);
@@ -486,19 +492,46 @@ function viewRuleEditor() {
       opts.map(v => h('option', { value: v, selected: v === cur ? 'selected' : null }, fmtKbps(v)))));
   };
   const actionBlock = [
-    h('label', { class: 'field' }, 'Когда ограничение действует'),
-    segmented([['block', 'Заблокировать приложения'], ['throttle', 'Замедлить устройства']], throttle ? 'throttle' : 'block', v => {
+    h('label', { class: 'field' }, allTraffic ? 'Когда ограничение действует — замедлить устройства' : 'Когда ограничение действует'),
+    // all traffic cannot be blocked by an application filter: such a rule only slows the devices down
+    allTraffic ? null : segmented([['block', 'Заблокировать приложения'], ['throttle', 'Замедлить устройства']], throttle ? 'throttle' : 'block', v => {
       d.action = v;
       if (v === 'throttle' && !d.throttle_kbps) d.throttle_kbps = { down: 1024 };
       render();
     }, 'Действие'),
     throttle ? [
       h('div', { class: 'row' }, rateSelect('down', 'загрузка', false), rateSelect('up', 'отдача', true)),
-      h('div', { class: 'muted' }, 'Замедляется весь интернет устройств группы, а не только выбранные приложения (они задают, что считается в лимит). '
+      h('div', { class: 'muted' }, (allTraffic ? '' : 'Замедляется весь интернет устройств группы, а не только выбранные приложения (они задают, что считается в лимит). ')
         + 'Используется лимит скорости устройства KeeneticOS: нужен компонент «Ограничитель скорости», устройство должно быть зарегистрировано. '
         + 'Если у устройства уже есть свой лимит, он вернётся, когда замедление снимется; свой лимит строже — он и останется.'),
     ] : null,
   ];
+
+  // what the limits count: the chosen applications and categories, or all traffic of the devices
+  const setAllTraffic = on => {
+    if (on === allTraffic) return;
+    if (on) {
+      d._appTargets = d.targets; // kept while the editor is open, in case the choice is switched back
+      d.targets = [Object.assign({}, ALL_TRAFFIC)];
+      d.action = 'throttle';
+      if (!d.throttle_kbps) d.throttle_kbps = { down: 1024 };
+    } else {
+      d.targets = d._appTargets || [];
+    }
+    render();
+  };
+  const what = allTraffic
+    ? h('div', { class: 'muted' }, 'Считается весь трафик устройств группы — загрузка и отдача, по учёту самого роутера (классификатор приложений не нужен). '
+      + 'Учитываются только зарегистрированные устройства. Трафик, пока устройства замедлены, в лимит не входит.')
+    : [
+      h('label', { class: 'field', for: 'rcat' }, 'Категории'),
+      chips(groups, t => categoryName(t.id, t.short)),
+      categories,
+      h('label', { class: 'field', for: 'rapp' }, 'Приложения'),
+      chips(apps, t => t.short),
+      search, results,
+      h('div', { class: 'muted' }, 'Время всех выбранных категорий и приложений считается общим. Категория учитывает все свои приложения — добавлять их отдельно не нужно.'),
+    ];
 
   return [
     h('h2', {}, d._new ? 'Новое правило' : 'Правило: ' + d.name),
@@ -508,13 +541,9 @@ function viewRuleEditor() {
       h('div', { class: 'row', style: null }, h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: d.enabled, onchange: e => { d.enabled = e.target.checked; } }), 'Правило включено')),
       h('label', { class: 'field', for: 'rgroup' }, 'Для каких устройств'),
       h('select', { id: 'rgroup', onchange: e => { d.group = e.target.value; } }, S.cfg.groups.map(g => h('option', { value: g.id, selected: g.id === d.group ? 'selected' : null }, `${g.name} (${g.hosts.length} устр.)`))),
-      h('label', { class: 'field', for: 'rcat' }, 'Категории'),
-      chips(groups, t => categoryName(t.id, t.short)),
-      categories,
-      h('label', { class: 'field', for: 'rapp' }, 'Приложения'),
-      chips(apps, t => t.short),
-      search, results,
-      h('div', { class: 'muted' }, 'Время всех выбранных категорий и приложений считается общим. Категория учитывает все свои приложения — добавлять их отдельно не нужно.'),
+      h('label', { class: 'field' }, 'Что считать'),
+      segmented([['apps', 'Приложения и категории'], ['host', 'Весь трафик']], allTraffic ? 'host' : 'apps', v => setAllTraffic(v === 'host'), 'Что считать'),
+      what,
       h('label', { class: 'field' }, 'Лимиты в день'),
       limitBlock('limit_min', 'Лимит времени', 'минут', { weekday: 120, weekend: 120 }, 1440, 5),
       limitBlock('limit_mb', 'Лимит трафика', 'МБ (1 ГБ = 1024 МБ)', { weekday: 2048, weekend: 2048 }, 1048576, 256),
@@ -567,6 +596,7 @@ async function saveDraft() {
   const d = clone(S.draft);
   const isNew = d._new;
   delete d._new;
+  delete d._appTargets;
   if (!d.threshold_bytes) delete d.threshold_bytes;
   if (!d.limit_min) delete d.limit_min;
   if (!d.limit_mb) delete d.limit_mb;

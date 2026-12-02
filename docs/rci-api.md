@@ -40,6 +40,16 @@
 ```
 Так строит график веб-интерфейс «Монитор трафика». Параметр `mac` игнорируется → для квот по устройствам не подходит.
 
+## Весь трафик хоста (без NTCE)
+
+```json
+[{"show":{"ip":{"hotspot":{"chart":{"items":"02:00:00:00:0a:03","detail":1,"attributes":"sumbytes"}}}}}]
+```
+Ответ: `chart.bar[] = {mac, bars: [{attribute, data: [{t, v}, …]}]}` — 64 точки, новые первыми, `t` — целый аптайм.
+Шаги `detail` 0/1/2/3 — 3/60/180/**1440** с (у NTCE rrd последний — 1350). Хост без данных (незарегистрированный)
+→ `status[]`: `ident: "Hotspot::Account"`, `message: "no data for host \"<mac>\"."` — в журнал не пишется; при
+нескольких MAC в `items` ответ обрывается на таком хосте → одна команда на MAC. Фикстуры: `rci_show_ip_hotspot_chart_*.json`.
+
 ## Прочее
 - `show ip hotspot` — хосты (`mac`, `name`, `hostname`, `ip`, `active`, `rxbytes`, `txbytes` — с загрузки роутера).
 - `show ntce applications` / `groups` — каталог (`id-num`, `short`, `long`, `group-id`); ~1,2 МБ JSON, кэшировать.

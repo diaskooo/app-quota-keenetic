@@ -150,7 +150,7 @@ func (r *simRouter) Series(ctx context.Context, qs []router.Query) ([]router.Ser
 	up := r.uptime()
 	for i, q := range qs {
 		out[i].Query = q
-		step := router.StepSeconds(q.Detail)
+		step := router.StepSeconds(q.Target.Kind, q.Detail)
 		newest := float64(int64(up/step)) * step
 		for k := 0; k < 64; k++ {
 			t := newest - float64(k)*step

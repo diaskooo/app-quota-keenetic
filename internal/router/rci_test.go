@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -211,6 +212,80 @@ func TestRCISeries(t *testing.T) {
 	// Command::Root error -> per-query error, batch still succeeds
 	if s := got[3]; s.Err == nil || s.Missing {
 		t.Errorf("app 5: err=%v missing=%v, want error", s.Err, s.Missing)
+	}
+}
+
+func TestRCIHostSeries(t *testing.T) {
+	const phone, unregistered = "02:00:00:00:0a:03", "02:00:00:00:00:01"
+	answers := map[string]json.RawMessage{
+		phone + "/1":        loadAnswers(t, "rci_show_ip_hotspot_chart_detail1.json")[0],
+		phone + "/3":        loadAnswers(t, "rci_show_ip_hotspot_chart_detail3.json")[0],
+		unregistered + "/1": loadAnswers(t, "rci_show_ip_hotspot_chart_absent.json")[0],
+	}
+	var gotArgs []map[string]any
+	srv := fixtureServer(t, func(cmd map[string]any) json.RawMessage {
+		p, args := path(cmd)
+		if p != "show.ip.hotspot.chart" {
+			t.Errorf("unexpected command %s", p)
+		}
+		gotArgs = append(gotArgs, args)
+		if a, ok := answers[fmt.Sprint(args["items"])+"/"+jsonNum(args["detail"])]; ok {
+			return a
+		}
+		return json.RawMessage(`{"show":{"ip":{"hotspot":{"chart":{"status":[{"status":"error","ident":"Command::Root","message":"no input"}]}}}}}`)
+	})
+	host := Target{Kind: KindHost}
+	qs := []Query{
+		{MAC: phone, Target: host, Detail: 1},
+		{MAC: phone, Target: host, Detail: 3},
+		{MAC: unregistered, Target: host, Detail: 1},
+		{MAC: phone, Target: host, Detail: 2},
+	}
+	got, err := NewRCI(srv.URL).Series(context.Background(), qs)
+	if err != nil {
+		t.Fatalf("Series: %v", err)
+	}
+	// one command per host, total of both directions
+	if len(gotArgs) != 4 {
+		t.Fatalf("commands = %d, want 4", len(gotArgs))
+	}
+	if a := gotArgs[0]; a["items"] != phone || a["attributes"] != "sumbytes" || jsonNum(a["detail"]) != "1" {
+		t.Errorf("request args = %v", a)
+	}
+	if s := got[0]; s.Err != nil || s.Missing || len(s.Points) != 64 {
+		t.Fatalf("detail 1: err=%v missing=%v points=%d", s.Err, s.Missing, len(s.Points))
+	}
+	if p := got[0].Points[0]; p.Uptime != 74313 || p.Bytes != 86392 {
+		t.Errorf("detail 1 first point = %+v", p)
+	}
+	if got[0].Points[0].Uptime-got[0].Points[1].Uptime != StepSeconds(KindHost, 1) {
+		t.Errorf("detail 1 step = %v", got[0].Points[0].Uptime-got[0].Points[1].Uptime)
+	}
+	if s := got[1]; s.Err != nil || len(s.Points) != 64 || s.Points[0].Uptime-s.Points[1].Uptime != StepSeconds(KindHost, 3) {
+		t.Errorf("detail 3: err=%v points=%d", s.Err, len(s.Points))
+	}
+	// an unregistered host has no chart of its own: Missing, not an error
+	if s := got[2]; !s.Missing || s.Err != nil {
+		t.Errorf("unregistered: missing=%v err=%v, want missing", s.Missing, s.Err)
+	}
+	if s := got[3]; s.Err == nil || s.Missing {
+		t.Errorf("command error: err=%v missing=%v, want error", s.Err, s.Missing)
+	}
+}
+
+func TestStepSeconds(t *testing.T) {
+	tests := []struct {
+		kind   TargetKind
+		detail int
+		want   float64
+	}{
+		{KindApplication, 0, 3}, {KindApplication, 1, 60}, {KindGroup, 2, 180}, {KindApplication, 3, 1350},
+		{KindHost, 1, 60}, {KindHost, 2, 180}, {KindHost, 3, 1440},
+	}
+	for _, tt := range tests {
+		if got := StepSeconds(tt.kind, tt.detail); got != tt.want {
+			t.Errorf("StepSeconds(%s, %d) = %v, want %v", tt.kind, tt.detail, got, tt.want)
+		}
 	}
 }
 

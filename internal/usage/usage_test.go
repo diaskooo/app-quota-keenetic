@@ -173,6 +173,33 @@ func TestIngestCoarseBucketsEstimateMinutes(t *testing.T) {
 	}
 }
 
+func TestIngestHostChartCoarseStep(t *testing.T) {
+	// the per-host chart has 1440 s buckets at detail 3 (NTCE: 1350 s): a bucket 1400 s old is still open
+	host := router.Target{Kind: router.KindHost}
+	mk := func() router.Series {
+		s := router.Series{Query: router.Query{MAC: mac1, Target: host, Detail: 3}}
+		s.Points = []router.Point{{Uptime: 10000, Bytes: 24 * 1_000_000}, {Uptime: 8560, Bytes: 48 * 1_000_000}}
+		return s
+	}
+	l := NewLedger()
+	l.Ingest(Input{Rule: "all", MAC: mac1, Threshold: thr, Kind: router.KindHost, Detail: 3, Series: []router.Series{mk()},
+		UptimeNow: 11400, NowEpoch: boot + 11400})
+	var got int64
+	for _, n := range l.RuleBytes["all"] {
+		got += n
+	}
+	if got != 48*1_000_000 {
+		t.Errorf("bytes = %d, want only the closed bucket (48 MB)", got)
+	}
+	if wm := l.Watermark("all", mac1); wm != 8560 {
+		t.Errorf("watermark = %v, want 8560", wm)
+	}
+	// a closed 1440 s bucket spreads over 24 minutes
+	if n := len(l.Rule["all"]); n != 24 {
+		t.Errorf("active minutes = %d, want 24", n)
+	}
+}
+
 func TestDetailFor(t *testing.T) {
 	tests := []struct {
 		wm, up float64

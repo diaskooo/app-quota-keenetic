@@ -254,6 +254,42 @@ func TestParseConfigThrottleAlways(t *testing.T) {
 	}
 }
 
+func TestParseConfigAllTraffic(t *testing.T) {
+	const appTargets = `{"kind": "application", "id": 28, "short": "youtube"},
+      {"kind": "application", "id": 2087, "short": "youtube-kids"}`
+	// "500 MB of all traffic a day, then 128 kbit/s"
+	allTraffic := func(targets, action string) string {
+		s := strings.Replace(validConfig, appTargets, targets, 1)
+		return strings.Replace(s, `"limit_min": {"weekday": 120, "weekend": 120},`, `"limit_mb": {"weekday": 500, "weekend": 500}, `+action, 1)
+	}
+	const throttle = `"action": "throttle", "throttle_kbps": {"down": 128},`
+
+	c, err := ParseConfig([]byte(allTraffic(`{"kind": "host"}`, throttle)))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if r := c.Rules[0]; !r.AllTraffic() || !r.Throttles() || r.Targets[0].RouterTarget() != (router.Target{Kind: router.KindHost}) {
+		t.Errorf("rule: %+v", r)
+	}
+
+	tests := []struct {
+		name, cfg, wantErr string
+	}{
+		{"with applications", allTraffic(`{"kind": "host"}, {"kind": "application", "id": 28, "short": "youtube"}`, throttle), "уберите их из правила"},
+		{"block action", allTraffic(`{"kind": "host"}`, ``), `только действие "throttle"`},
+		{"explicit block action", allTraffic(`{"kind": "host"}`, `"action": "block",`), `только действие "throttle"`},
+		{"id or short", allTraffic(`{"kind": "host", "id": 1, "short": "all"}`, throttle), "не бывает id, short и group"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseConfig([]byte(tt.cfg))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 const workHours = `{"days": ["mon","tue","wed","thu","fri"], "from": "09:00", "to": "18:00"}`
 
 func withQoS(s, entries string) string {

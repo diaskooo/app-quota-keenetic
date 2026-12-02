@@ -5,30 +5,35 @@ import (
 	"time"
 )
 
-// TargetKind is the kind of NTCE entity a quota rule targets.
+// TargetKind is the kind of traffic a quota rule targets.
 type TargetKind string
 
 const (
-	KindApplication TargetKind = "application"
-	KindGroup       TargetKind = "group"
+	KindApplication TargetKind = "application" // an NTCE application
+	KindGroup       TargetKind = "group"       // an NTCE application group (category)
+	// KindHost is all traffic of the host, from the router's own per-host accounting (show ip hotspot chart),
+	// not from NTCE. Its ID is 0.
+	KindHost TargetKind = "host"
 )
 
-// Target is an NTCE application or application group (category).
+// Target is an NTCE application or application group (category), or all traffic of the host (KindHost).
 type Target struct {
 	Kind TargetKind `json:"kind"`
 	ID   int        `json:"id"`
 }
 
 // Query asks for the traffic history of one target on one host.
-// Detail selects the rrd resolution: 0 = 3 s, 1 = 60 s, 2 = 180 s, 3 = 1350 s buckets (64 points each).
+// Detail selects the rrd resolution: 0 = 3 s, 1 = 60 s, 2 = 180 s, 3 = 1350 s buckets (1440 s for KindHost),
+// 64 points each.
 type Query struct {
 	MAC    string
 	Target Target
 	Detail int
 }
 
-// StepSeconds returns the bucket width of an rrd detail level.
-func StepSeconds(detail int) float64 {
+// StepSeconds returns the bucket width of an rrd detail level for a target kind: NTCE rrd and the per-host
+// chart differ only at detail 3 (1350 s and 1440 s).
+func StepSeconds(kind TargetKind, detail int) float64 {
 	switch detail {
 	case 0:
 		return 3
@@ -36,9 +41,11 @@ func StepSeconds(detail int) float64 {
 		return 60
 	case 2:
 		return 180
-	default:
-		return 1350
 	}
+	if kind == KindHost {
+		return 1440
+	}
+	return 1350
 }
 
 // Point is one rrd bucket: Uptime is the router uptime (seconds) the bucket is stamped with,

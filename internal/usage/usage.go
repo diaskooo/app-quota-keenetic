@@ -149,7 +149,8 @@ func DetailFor(watermark, uptimeNow float64) int {
 	}
 	gap := uptimeNow - watermark
 	for _, d := range []int{1, 2} {
-		if gap <= 62*router.StepSeconds(d) {
+		// details 1 and 2 have the same step for every target kind
+		if gap <= 62*router.StepSeconds(router.KindApplication, d) {
 			return d
 		}
 	}
@@ -162,6 +163,8 @@ type Input struct {
 	Rule      string
 	MAC       string
 	Threshold int64 // bytes per minute for a minute to count as active
+	// Kind is the kind of the rule's targets: the bucket width at detail 3 depends on it (router.StepSeconds).
+	Kind      router.TargetKind
 	Detail    int
 	Series    []router.Series
 	UptimeNow float64
@@ -182,7 +185,7 @@ func (l *Ledger) Ingest(in Input) (added int) {
 			return 0
 		}
 	}
-	step := router.StepSeconds(in.Detail)
+	step := router.StepSeconds(in.Kind, in.Detail)
 	closedLimit := in.UptimeNow - step // a bucket is complete once a full step has passed after its stamp
 	key := wmKey(in.Rule, in.MAC)
 	wm := l.Watermarks[key]

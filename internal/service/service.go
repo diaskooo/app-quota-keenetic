@@ -238,8 +238,12 @@ func (s *Service) Cycle(ctx context.Context) error {
 	}
 	for _, p := range plan {
 		rule := p.rule.ID
+		kind := router.KindApplication
+		if p.rule.AllTraffic() {
+			kind = router.KindHost
+		}
 		in := usage.Input{
-			Rule: rule, MAC: p.mac, Threshold: s.cfg.Threshold(p.rule), Detail: p.detail,
+			Rule: rule, MAC: p.mac, Threshold: s.cfg.Threshold(p.rule), Kind: kind, Detail: p.detail,
 			UptimeNow: rs.Uptime, NowEpoch: now.Unix(),
 			Blocked: func(m usage.Minute) bool { return s.blockedAtLocked(rule, m) },
 		}
@@ -342,7 +346,7 @@ func (s *Service) markSeenLocked(now time.Time, present map[string]map[router.Ta
 		}
 	}
 	// forget entries older than the coarsest history (1 day)
-	cutoff := now.Unix() - int64(64*router.StepSeconds(3))
+	cutoff := now.Unix() - int64(64*router.StepSeconds(router.KindApplication, 3))
 	for mac, m := range s.st.Seen {
 		for k, ts := range m {
 			if ts < cutoff {
@@ -364,6 +368,7 @@ type planItem struct {
 
 // buildQueriesLocked queries, per enabled rule and host, only the targets that the router has seen on the
 // host within the history window of the chosen detail (queries for unseen targets only produce router log errors).
+// All traffic of a host (KindHost) is always queried: the router does not log "no data" for it.
 func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Query, []planItem) {
 	var qs []router.Query
 	var plan []planItem
@@ -378,14 +383,14 @@ func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Q
 		for _, mac := range g.Hosts {
 			wm := s.st.Ledger.Watermark(rule.ID, mac)
 			detail := usage.DetailFor(wm, rs.Uptime)
-			window := int64(64 * router.StepSeconds(detail))
+			window := int64(64 * router.StepSeconds(router.KindApplication, detail))
 			// After a gap (no watermark: first poll, reboot) or an outage (coarse detail) an app may have been
 			// opened and closed while nobody looked: ask for every target once, accepting a few router log errors.
 			probeAll := wm == 0 || detail > 1
 			p := planItem{rule: rule, mac: mac, detail: detail}
 			for _, t := range rule.Targets {
 				rt := t.RouterTarget()
-				if seen, ok := s.st.Seen[mac][targetKey(rt)]; probeAll || (ok && now.Unix()-seen <= window) {
+				if seen, ok := s.st.Seen[mac][targetKey(rt)]; rt.Kind == router.KindHost || probeAll || (ok && now.Unix()-seen <= window) {
 					qs = append(qs, router.Query{MAC: mac, Target: rt, Detail: detail})
 					p.idx = append(p.idx, len(qs)-1)
 				}

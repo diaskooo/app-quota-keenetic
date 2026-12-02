@@ -147,3 +147,13 @@
   (`streaming priority 7` → у filetransfering становится 3). В блоке `ntce` всегда все 7 строк ` qos category … priority …`;
   RCI `/rci/ntce/qos` → `{"category": [{"category": "calling", "priority": 1}, …]}`. Формы `no` нет; 8 — ошибка
   «priority value must be in [1..6] range» (при этом 7 принимается).
+
+## Весь трафик устройства: `show ip hotspot chart` (2026-12-02, только чтение)
+- `{"show":{"ip":{"hotspot":{"chart":{"items":"<mac>","detail":1,"attributes":"sumbytes"}}}}}` — ряд rrd по MAC,
+  64 точки; шаги `detail` 3 / 60 / 180 / **1440** с (у NTCE rrd последний — 1350 с). Считает ndm без NTCE.
+- Сумма ряда = `rxbytes`/`txbytes` хоста в `show ip hotspot` (64 бита, с загрузки роутера, не сбрасываются при
+  переподключении к Wi-Fi); сумма по хостам ≈ WAN −4 %.
+- `no data for host` (незарегистрированный хост — только агрегат `unregistered`) в журнал **не пишется**; но при
+  нескольких MAC в `items` ответ обрывается на хосте без данных.
+- `show ip hotspot` показывает текущий лимит скорости хоста: `traffic-shape: {rx, tx, mode, schedule}`.
+- Подробно и выводы: `docs/research-traffic-throttle.md`.

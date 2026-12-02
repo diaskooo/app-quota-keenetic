@@ -309,13 +309,19 @@ func hasLine(lines []string, want string) bool {
 	return false
 }
 
-// Series implements Router. All queries go in one RCI batch.
+// Series implements Router. All queries go in one RCI batch. NTCE targets are read from "show ntce rrd";
+// KindHost from "show ip hotspot chart", one command per host: with several hosts in "items" the answer stops at
+// the first host without data.
 func (c *RCI) Series(ctx context.Context, qs []Query) ([]Series, error) {
 	if len(qs) == 0 {
 		return nil, nil
 	}
 	cmds := make([]any, len(qs))
 	for i, q := range qs {
+		if q.Target.Kind == KindHost {
+			cmds[i] = show(map[string]any{"items": q.MAC, "detail": q.Detail, "attributes": "sumbytes"}, "ip", "hotspot", "chart")
+			continue
+		}
 		args := map[string]any{
 			"mac":    q.MAC,
 			"attrib": "sumbytes",
@@ -339,9 +345,89 @@ func (c *RCI) Series(ctx context.Context, qs []Query) ([]Series, error) {
 	}
 	out := make([]Series, len(qs))
 	for i, raw := range ans {
-		out[i] = parseSeries(qs[i], raw)
+		if qs[i].Target.Kind == KindHost {
+			out[i] = parseHostSeries(qs[i], raw)
+		} else {
+			out[i] = parseSeries(qs[i], raw)
+		}
 	}
 	return out, nil
+}
+
+// rrdPoint is one bucket as the router sends it: t is the uptime (a fraction in NTCE rrd, an integer in the
+// per-host chart), v the bytes.
+type rrdPoint struct {
+	T json.Number `json:"t"`
+	V int64       `json:"v"`
+}
+
+// toPoints converts buckets, newest first as the router sends them.
+func toPoints(q Query, data []rrdPoint) ([]Point, error) {
+	out := make([]Point, 0, len(data))
+	for _, d := range data {
+		t, err := strconv.ParseFloat(d.T.String(), 64)
+		if err != nil {
+			return nil, fmt.Errorf("rrd %s: bad t %q: %w", q.MAC, d.T, err)
+		}
+		out = append(out, Point{Uptime: t, Bytes: d.V})
+	}
+	return out, nil
+}
+
+// parseHostSeries reads the answer to "show ip hotspot chart" for one host. A host without data (never seen
+// since boot, or unregistered: those are only counted together) is Missing.
+func parseHostSeries(q Query, raw json.RawMessage) Series {
+	s := Series{Query: q}
+	var r struct {
+		Show struct {
+			IP struct {
+				Hotspot struct {
+					Chart struct {
+						Bar []struct {
+							MAC  string `json:"mac"`
+							Bars []struct {
+								Attribute string     `json:"attribute"`
+								Data      []rrdPoint `json:"data"`
+							} `json:"bars"`
+						} `json:"bar"`
+						Status []status `json:"status"`
+					} `json:"chart"`
+				} `json:"hotspot"`
+			} `json:"ip"`
+		} `json:"show"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		s.Err = fmt.Errorf("parse hotspot chart %s: %w", q.MAC, err)
+		return s
+	}
+	chart := r.Show.IP.Hotspot.Chart
+	if e := firstError(chart.Status); e != nil {
+		if e.Ident == "Hotspot::Account" && strings.Contains(strings.ToLower(e.Message), "no data") {
+			s.Missing = true
+			return s
+		}
+		s.Err = fmt.Errorf("hotspot chart %s: %s: %s", q.MAC, e.Ident, e.Message)
+		return s
+	}
+	for _, b := range chart.Bar {
+		if !strings.EqualFold(b.MAC, q.MAC) {
+			continue
+		}
+		for _, a := range b.Bars {
+			if a.Attribute != "sumbytes" {
+				continue
+			}
+			pts, err := toPoints(q, a.Data)
+			if err != nil {
+				s.Err = err
+				return s
+			}
+			s.Points = pts
+			return s
+		}
+	}
+	s.Missing = true
+	return s
 }
 
 func parseSeries(q Query, raw json.RawMessage) Series {
@@ -350,11 +436,8 @@ func parseSeries(q Query, raw json.RawMessage) Series {
 		Show struct {
 			NTCE struct {
 				RRD struct {
-					Data []struct {
-						T json.Number `json:"t"`
-						V int64       `json:"v"`
-					} `json:"data"`
-					Status []status `json:"status"`
+					Data   []rrdPoint `json:"data"`
+					Status []status   `json:"status"`
 				} `json:"rrd"`
 			} `json:"ntce"`
 		} `json:"show"`
@@ -372,16 +455,7 @@ func parseSeries(q Query, raw json.RawMessage) Series {
 		s.Err = fmt.Errorf("rrd %s %s/%d: %s: %s", q.MAC, q.Target.Kind, q.Target.ID, e.Ident, e.Message)
 		return s
 	}
-	s.Points = make([]Point, 0, len(rrd.Data))
-	for _, d := range rrd.Data {
-		t, err := strconv.ParseFloat(d.T.String(), 64)
-		if err != nil {
-			s.Err = fmt.Errorf("rrd %s: bad t %q: %w", q.MAC, d.T, err)
-			s.Points = nil
-			return s
-		}
-		s.Points = append(s.Points, Point{Uptime: t, Bytes: d.V})
-	}
+	s.Points, s.Err = toPoints(q, rrd.Data)
 	return s
 }
 

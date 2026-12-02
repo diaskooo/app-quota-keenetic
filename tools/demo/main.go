@@ -116,6 +116,10 @@ func newDemo() *demo {
 				Targets:  []store.Target{{Kind: router.KindGroup, ID: 2061, Short: "social-networks"}},
 				LimitMin: &store.Limits{Weekday: 60, Weekend: 90},
 				Action:   store.ActionThrottle, Throttle: &store.Throttle{Down: 1024, Up: 512}},
+			{ID: "internet", Name: "Весь интернет", Enabled: true, Group: "kids",
+				Targets: []store.Target{{Kind: router.KindHost}},
+				LimitMB: &store.Limits{Weekday: 3072, Weekend: 5120},
+				Action:  store.ActionThrottle, Throttle: &store.Throttle{Down: 128}},
 			{ID: "tv", Name: "Netflix", Enabled: false, Group: "living",
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 89, Short: "netflix"}},
 				LimitMin: &store.Limits{Weekday: 90, Weekend: 180}},
@@ -145,6 +149,7 @@ var usedToday = map[string]map[string]int{
 	"tiktok":    {phone: 12},
 	"downloads": {tablet: 34},
 	"social":    {phone: 64, tablet: 9},
+	"internet":  {tablet: 190, phone: 120},
 	"tv":        {tv: 0},
 }
 
@@ -154,6 +159,7 @@ var bytesToday = map[string]map[string]int64{
 	"tiktok":    {phone: 230_000_000},
 	"downloads": {tablet: 1_610_000_000},
 	"social":    {phone: 310_000_000, tablet: 42_000_000},
+	"internet":  {tablet: 2_150_000_000, phone: 1_240_000_000},
 }
 
 func (d *demo) refresh(now time.Time) {

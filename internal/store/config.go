@@ -117,6 +117,17 @@ const (
 // Throttles reports whether the rule slows the devices down instead of blocking its targets.
 func (r Rule) Throttles() bool { return r.Action == ActionThrottle }
 
+// AllTraffic reports whether the rule counts all traffic of its devices (a router.KindHost target) rather than
+// NTCE applications and categories.
+func (r Rule) AllTraffic() bool {
+	for _, t := range r.Targets {
+		if t.Kind == router.KindHost {
+			return true
+		}
+	}
+	return false
+}
+
 // Throttle is a device speed limit, kbit/s (the router's "Traffic shaper": 64…100000).
 type Throttle struct {
 	Down int `json:"down"`         // to the device
@@ -247,6 +258,15 @@ func (c *Config) Validate() error {
 		if len(r.Targets) == 0 {
 			add("%s: нет ни одного приложения или категории", where)
 		}
+		if r.AllTraffic() {
+			// all traffic of the devices: counted by the router itself, cannot be blocked by a filter profile
+			if len(r.Targets) != 1 {
+				add("%s: «весь трафик» считается без приложений и категорий — уберите их из правила", where)
+			}
+			if !r.Throttles() {
+				add("%s: для «всего трафика» доступно только действие \"throttle\" (замедлить устройства)", where)
+			}
+		}
 		tseen := map[router.Target]bool{}
 		ruleGroups := map[int]string{}
 		for _, t := range r.Targets {
@@ -255,6 +275,12 @@ func (c *Config) Validate() error {
 			}
 		}
 		for _, t := range r.Targets {
+			if t.Kind == router.KindHost {
+				if t.ID != 0 || t.Short != "" || t.Group != 0 {
+					add("%s: у цели «весь трафик» не бывает id, short и group", where)
+				}
+				continue
+			}
 			if t.Kind != router.KindApplication && t.Kind != router.KindGroup {
 				add("%s: неизвестный тип цели %q", where, t.Kind)
 			}
