@@ -239,6 +239,9 @@ function setTab(tab) {
   render();
   if (tab === 'history') loadHistory();
   if (tab === 'traffic') loadTraffic();
+  if (tab === 'about' && !S.system) {
+    api('GET', '/api/system').then(x => { S.system = x; if (S.tab === 'about') render(); }).catch(() => {});
+  }
   if (tab === 'settings') {
     api('GET', '/api/diag').then(d => { S.diag = d; if (S.tab === 'settings') render(); }).catch(() => {});
     api('GET', '/api/lan-addrs').then(a => { S.lanAddrs = a; if (S.tab === 'settings') render(); }).catch(() => {});
@@ -250,7 +253,7 @@ function render() {
   const view = document.getElementById('view');
   if (!S.status || !S.cfg) return;
   const y = window.scrollY;
-  const fn = { today: viewToday, rules: viewRules, groups: viewGroups, history: viewHistory, traffic: viewTraffic, settings: viewSettings }[S.tab];
+  const fn = { today: viewToday, rules: viewRules, groups: viewGroups, history: viewHistory, traffic: viewTraffic, settings: viewSettings, about: viewAbout }[S.tab];
   // the cards of «Сегодня» flow into two columns on wide screens (style.css); the other pages take the whole
   // width, as the panel's pages
   view.dataset.tab = S.tab;
@@ -1413,6 +1416,41 @@ async function deleteQos() {
   closeModal();
 }
 
+const REPO_URL = 'https://github.com/diaskooo/app-quota-keenetic';
+
+function viewAbout() {
+  const ext = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+  const feature = (name, text) => h('li', {}, h('b', {}, name), ' ', text);
+  return [
+    h('div', { class: 'page-head' }, h('h1', {}, 'О модуле')),
+    h('p', { class: 'page-desc' }, 'appquota — суточные лимиты на приложения для устройств домашней сети на роутерах Keenetic и Netcraze: '
+      + '«YouTube — 2 часа в день», «игры — час в будни и три в выходные, с 15:00 до 21:00», «3 ГБ интернета в день, дальше — медленно».'),
+    settingsBlock('Возможности', 'В KeeneticOS есть блокировка приложений по расписанию, но нет лимита «N минут в день». appquota его добавляет.',
+      h('ul', { class: 'features' },
+        feature('Лимит времени', 'на приложение или категорию (видео, игры, соцсети) — отдельно для будней и выходных.'),
+        feature('Лимит трафика', 'в день — например, «2 ГБ на загрузки игр».'),
+        feature('Разрешённые часы', '— например, игры только с 15:00 до 21:00.'),
+        feature('Блокировка или замедление.', 'Когда лимит исчерпан, приложение блокируется. Вместо блокировки можно замедлить интернет устройства — в том числе по лимиту всего трафика устройства.'),
+        feature('Приоритеты по расписанию', '— в рабочие часы видео получает низкий приоритет IntelliQoS во всей сети.'),
+        feature('Ручное управление на сегодня:', '+15/30/60 минут, +500 МБ/1 ГБ, заблокировать или разрешить до конца дня, пауза.'),
+        feature('История и трафик:', 'минуты и трафик по дням за срок до 90 дней, трафик по устройствам, приложениям и категориям.'),
+        feature('Режим наблюдения:', 'сначала только считает и показывает, что сделал бы, и лишь потом блокирует.'))),
+    settingsBlock('Как это работает', 'Раз в 5 минут appquota читает поминутную статистику службы классификации трафика роутера (NTCE). '
+      + 'Минута засчитывается, если приложение передало за неё больше порога (по умолчанию 512 КБ): фоновые запросы лимит не тратят. '
+      + 'Для блокировки appquota добавляет устройству профиль «Фильтра приложений» aq_<mac>. Ваши собственные профили, '
+      + 'лимиты скорости и приоритеты он не трогает или возвращает в исходное состояние.'),
+    settingsBlock('Проект', 'Неофициальный проект, не связан с Keenetic и Netcraze; техподдержка производителя по внешним пакетам не консультирует. '
+      + 'Вопросы, ошибки и предложения — в Issues на GitHub.',
+      h('dl', { class: 'kv' },
+        S.system ? [h('dt', {}, 'Версия'), h('dd', {}, S.system.version)] : null,
+        h('dt', {}, 'Исходный код'), h('dd', {}, ext(REPO_URL, 'github.com/diaskooo/app-quota-keenetic')),
+        h('dt', {}, 'Лицензия'), h('dd', {}, ext(REPO_URL + '/blob/main/LICENSE', 'MIT'))),
+      h('div', { class: 'actions' },
+        h('a', { class: 'btn primary', href: REPO_URL + '/issues/new', target: '_blank', rel: 'noopener' }, 'Создать issue'),
+        h('a', { class: 'btn', href: REPO_URL, target: '_blank', rel: 'noopener' }, 'Открыть репозиторий'))),
+  ];
+}
+
 function viewSettings() {
   const st = S.status, dg = S.diag || {};
   if (!S.sform || !settingsDirty(S.sform)) S.sform = settingsForm(); // a clean form follows the saved config
@@ -1543,7 +1581,7 @@ async function start() {
     return;
   }
   const t = location.hash.slice(1);
-  setTab(['today', 'rules', 'groups', 'history', 'traffic', 'settings'].includes(t) ? t : S.tab);
+  setTab(['today', 'rules', 'groups', 'history', 'traffic', 'settings', 'about'].includes(t) ? t : S.tab);
   if (S.started) return;
   S.started = true;
   setInterval(() => {
