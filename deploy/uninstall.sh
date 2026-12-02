@@ -9,7 +9,7 @@ INIT=/opt/etc/init.d/S99appquota
 
 if [ -x "$BIN" ]; then
 	if ! "$BIN" uninstall -config /opt/etc/appquota/config.json -state-dir /opt/var/appquota; then
-		echo "uninstall: restoring profiles failed — files are kept, fix the error and run again" >&2
+		echo "uninstall: failed (see above) — files are kept, the service still enforces after start; fix the error and run again" >&2
 		exit 1
 	fi
 fi

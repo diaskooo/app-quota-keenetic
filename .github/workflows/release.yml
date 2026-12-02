@@ -22,6 +22,10 @@ jobs:
         run: |
           pwsh ./build.ps1 vet
           pwsh ./build.ps1 test
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          for arch in mipsle arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch "$(go env GOPATH)/bin/govulncheck" ./cmd/appquota
+          done
       - name: Archives, packages, /opt archives and SHA256SUMS (mipsel, aarch64)
         run: pwsh ./build.ps1 package
       - name: Publish release

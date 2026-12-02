@@ -141,7 +141,14 @@ func (u *Updater) Install(ctx context.Context, tag string) error {
 	}
 	defer resp.Body.Close()
 
-	tmp := u.Binary + ".new"
+	// a file of this call only, next to the binary (the rename stays on one file system): another install running
+	// at the same time must not truncate, remove or rename it
+	f, err := os.CreateTemp(filepath.Dir(u.Binary), filepath.Base(u.Binary)+".new-*")
+	if err != nil {
+		return fmt.Errorf("временный файл: %w", err)
+	}
+	tmp := f.Name()
+	f.Close()
 	defer os.Remove(tmp) // no-op once renamed
 	h := sha256.New()
 	if err := extractBinary(io.TeeReader(io.LimitReader(resp.Body, 64<<20), h), tmp); err != nil {
@@ -224,6 +231,10 @@ func extractBinary(r io.Reader, path string) error {
 func writeFile(path string, r io.Reader) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 	if err != nil {
+		return fmt.Errorf("запись %s: %w", path, err)
+	}
+	if err := f.Chmod(0o755); err != nil { // the file may exist already (os.CreateTemp makes it 0600)
+		f.Close()
 		return fmt.Errorf("запись %s: %w", path, err)
 	}
 	if _, err := io.Copy(f, r); err != nil {

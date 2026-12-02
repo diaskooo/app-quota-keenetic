@@ -209,6 +209,9 @@ function Build-Opt([string]$arch) {
       @{ Name = 'etc/init.d/S99appquota'; Link = '../../sbin/appquota' }
       @{ Name = 'share/appquota/config.example.json'; Mode = 0x1A4; Bytes = (Get-LfBytes deploy/config.example.json) }
       @{ Name = 'share/appquota/LICENSE'; Mode = 0x1A4; Bytes = (Get-LfBytes LICENSE) }
+      # a reinstallation from this archive switches a service switched off on the page back on (the service
+      # deletes the file at start, see reenableAfterUnpack in cmd/appquota)
+      @{ Name = 'share/appquota/reenable'; Mode = 0x1A4; Bytes = [Text.Encoding]::UTF8.GetBytes("unpacked, not started yet`n") }
     )) $mtime
   Write-Host ("{0}: {1:N2} МБ" -f $out, ((Get-Item $out).Length / 1MB))
 }
@@ -237,7 +240,10 @@ function Deploy-Router {
   $init = '/opt/etc/init.d/S99appquota'
   # an init entry of 0.1.x is a shell script with MODE= in it: the mode moves into the config, the entry
   # becomes a link to the binary (as install.sh does)
-  $cmd = "chmod +x $RemotePath.new && ([ -e $init ] && $init stop || true) && mv $RemotePath.new $RemotePath" +
+  # the new binary must run before the service is stopped: "uname -m" says "mips" on little-endian KN-2310 too,
+  # so a build for the wrong MIPS is caught only by running it; on failure the old binary stays in place
+  $cmd = "chmod +x $RemotePath.new && { $RemotePath.new version >/dev/null || { rm -f $RemotePath.new; echo 'appquota: the new binary does not run on this router' >&2; exit 1; }; }" +
+    " && ([ -e $init ] && $init stop || true) && mv $RemotePath.new $RemotePath" +
     " && if [ -f $init ] && [ ! -L $init ] && grep -q '^MODE=run' $init; then $RemotePath mode run -if-unset; fi" +
     " && ln -sf ../../sbin/appquota $init && $init start && $RemotePath version"
   Invoke-Checked 'install' { ssh -p $SshPort "root@$Router" $cmd }

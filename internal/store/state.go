@@ -15,9 +15,12 @@ import (
 
 // State is the persisted runtime state (/opt/var/appquota/state.json).
 type State struct {
-	Version int           `json:"version"`
-	Day     string        `json:"day"` // local date the ledger's "today" refers to
-	Ledger  *usage.Ledger `json:"ledger"`
+	Version int    `json:"version"`
+	Day     string `json:"day"` // local date the ledger's "today" refers to
+	// Closed is the last closed day: during the next day its history record is written again when its late rrd
+	// buckets change it, or when the write at the day's close failed ("" = nothing to update).
+	Closed string        `json:"closed_day,omitempty"`
+	Ledger *usage.Ledger `json:"ledger"`
 	// Seen records when a target was last seen active on a host (mac -> "kind/id" -> unix seconds).
 	// "show ntce hosts" lists only applications with open connections, but their rrd history stays
 	// for an hour+, so recently seen targets keep being queried after the app is closed.

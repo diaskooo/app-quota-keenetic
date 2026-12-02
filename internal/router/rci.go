@@ -32,8 +32,12 @@ func NewRCI(endpoint string) *RCI {
 	if endpoint == "" {
 		endpoint = DefaultEndpoint
 	}
-	return &RCI{Endpoint: endpoint, Client: &http.Client{Timeout: requestTimeout}}
+	return &RCI{Endpoint: endpoint, Client: &http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect}}
 }
+
+// noRedirect: RCI never redirects, and a redirect would carry the access token (X-NDMA-TKN, admin rights; Go keeps
+// custom headers across hosts) wherever it points. The redirect answer itself is returned as an error status.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // stream sends a batch of commands and returns the response body for the caller to decode (and close).
 // With Tokens set, the request carries the access token; when the router refuses it (401/403), a token is

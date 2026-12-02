@@ -102,8 +102,14 @@ func (s *initScript) running() (int, bool) {
 	if err != nil || pid <= 0 {
 		return 0, false
 	}
+	return pid, s.isSupervisor(pid)
+}
+
+// isSupervisor reports whether process pid is a supervisor of this binary: the same path, not just the argument
+// (after a reboot the pidfile's PID may belong to another program's "supervise").
+func (s *initScript) isSupervisor(pid int) bool {
 	args := s.os.cmdline(pid)
-	return pid, len(args) > 1 && args[1] == "supervise"
+	return len(args) > 1 && args[0] == s.p.Bin && args[1] == "supervise"
 }
 
 // supervisors are the running supervisors: the one in the pidfile and any other of this binary found in /proc.
@@ -115,8 +121,7 @@ func (s *initScript) supervisors() []int {
 		out = append(out, pid)
 	}
 	for _, pid := range s.os.pids() {
-		args := s.os.cmdline(pid)
-		if len(args) > 1 && args[0] == s.p.Bin && args[1] == "supervise" && !slices.Contains(out, pid) {
+		if s.isSupervisor(pid) && !slices.Contains(out, pid) {
 			out = append(out, pid)
 		}
 	}

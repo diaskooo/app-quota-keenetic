@@ -269,8 +269,11 @@ func (t *Tokens) rejected(ctx context.Context, c *RCI, failed Token) (Token, boo
 		t.setError(fmt.Sprintf("роутер отклонил токен доступа (id %d)", failed.ID))
 		t.logf("токен доступа RCI (id %d) отклонён роутером", failed.ID)
 	}
-	if t.issueDueLocked(issueRetryDenied) && t.issueLocked(ctx, c) == nil {
-		return t.tok, true
+	if t.issueDueLocked(issueRetryDenied) {
+		t.issueLocked(ctx, c) // an error is in Access; a token it adopted (also one not saved) is used
+		if t.tok.Value != "" {
+			return t.tok, true
+		}
 	}
 	// a rejected token: the obsolete access without a token may still work
 	return Token{}, failed.Value != ""
@@ -338,6 +341,16 @@ func (t *Tokens) adoptLocked(ctx context.Context, c *RCI, tok Token) error {
 		}
 		return err
 	}
+	// The file is written before appquota's previous tokens go: otherwise a restart would find no working token in
+	// it. Unsaved, the token is still used in this run (the previous ones stay; the next start, finding the old
+	// token refused, issues a new one and deletes the rest) and the failure is reported.
+	if err := t.saveLocked(tok); err != nil {
+		err = fmt.Errorf("токен доступа действует, но не сохранён в %s — после перезапуска понадобится новый: %w", t.Path, err)
+		t.tok = tok
+		t.setError(err.Error())
+		t.logf("токен доступа RCI (id %d): %v", tok.ID, err)
+		return err
+	}
 	if tok.Own {
 		var stale []int
 		for _, e := range list {
@@ -348,9 +361,6 @@ func (t *Tokens) adoptLocked(ctx context.Context, c *RCI, tok Token) error {
 		if err := c.deleteTokens(ctx, tok, stale); err != nil {
 			t.logf("токен доступа RCI: прежние токены appquota не удалены: %v", err)
 		}
-	}
-	if err := t.saveLocked(tok); err != nil {
-		t.logf("токен доступа RCI: запись в %s: %v", t.Path, err)
 	}
 	t.tok = tok
 	t.setAccess(func(a *Access) {
@@ -649,6 +659,18 @@ func (c *RCI) SetAccessToken(ctx context.Context, value string) error {
 		if !ValidToken(value) {
 			return fmt.Errorf("%w: это не похоже на токен — латинские буквы и цифры без пробелов, от 16 символов", ErrBadToken)
 		}
+		if value == old.Value {
+			// the token in use entered again: only checked, it stays as it is (an own token is not deleted)
+			if _, err := c.listTokens(ctx, old); err != nil {
+				if errors.Is(err, ErrRCIAuth) {
+					return fmt.Errorf("%w: роутер его не принял", ErrBadToken)
+				}
+				return err
+			}
+			t.setAccess(func(a *Access) { a.Error = "" })
+			t.setMode(AccessToken, t.tok)
+			return nil
+		}
 		tok := Token{Value: value}
 		if err := t.adoptLocked(ctx, c, tok); err != nil {
 			if errors.Is(err, ErrRCIAuth) {
@@ -669,6 +691,8 @@ func (c *RCI) SetAccessToken(ctx context.Context, value string) error {
 
 // RevokeAccessToken implements Router: deletes the tokens appquota issued (user-data TokenLabel) and the token
 // file, and issues no new ones from now on. A token entered by the owner is forgotten, not deleted.
+// When the router could not be asked, nothing is forgotten: the token (admin rights) stays valid on the router, so
+// the file is kept for a retry.
 func (c *RCI) RevokeAccessToken(ctx context.Context) error {
 	t := c.Tokens
 	if t == nil {
@@ -677,36 +701,35 @@ func (c *RCI) RevokeAccessToken(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.loadLocked()
-	t.closed = true
 	cur := t.tok
-	var err error
-	list, lerr := c.listTokens(ctx, cur)
-	if lerr != nil && cur.Value != "" {
-		list, lerr = c.listTokens(ctx, Token{}) // the token may be gone already: try the obsolete access
+	list, err := c.listTokens(ctx, cur) // direct requests: no token is issued meanwhile
+	if err != nil && cur.Value != "" {
+		list, err = c.listTokens(ctx, Token{}) // the token may be gone already: try the obsolete access
 		cur = Token{}
 	}
-	if lerr != nil {
-		err = fmt.Errorf("список токенов доступа: %w", lerr)
-	} else {
-		var ids []int
-		for _, e := range list {
-			if e.Label == TokenLabel {
-				ids = append(ids, e.ID)
-			}
-		}
-		if derr := c.deleteTokens(ctx, cur, ids); derr != nil {
-			err = fmt.Errorf("удаление токенов доступа: %w", derr)
-		} else if len(ids) > 0 {
-			t.logf("токены доступа appquota удалены на роутере (%d)", len(ids))
+	if err != nil {
+		return fmt.Errorf("список токенов доступа: %w", err)
+	}
+	var ids []int
+	for _, e := range list {
+		if e.Label == TokenLabel {
+			ids = append(ids, e.ID)
 		}
 	}
+	if err := c.deleteTokens(ctx, cur, ids); err != nil {
+		return fmt.Errorf("удаление токенов доступа: %w", err)
+	}
+	if len(ids) > 0 {
+		t.logf("токены доступа appquota удалены на роутере (%d)", len(ids))
+	}
+	t.closed = true
 	t.tok = Token{}
 	if t.Path != "" {
-		if rerr := os.Remove(t.Path); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
-			err = fmt.Errorf("файл токена: %w", rerr)
+		if err := os.Remove(t.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("файл токена: %w", err)
 		}
 	}
-	return err
+	return nil
 }
 
 // siblingURL replaces the path of u.

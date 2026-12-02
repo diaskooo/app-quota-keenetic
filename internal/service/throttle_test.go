@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"maps"
+	"os"
 	"testing"
 	"time"
 
@@ -234,5 +235,41 @@ func TestShaperMissingDoesNotBreakBlockingRules(t *testing.T) {
 	// the throttle rule never took effect, so its usage keeps counting
 	if rs := ruleStatus(t, st, "slow"); rs.Used < 80 {
 		t.Errorf("throttle rule counted %d min, want the whole 90 min session", rs.Used)
+	}
+}
+
+// While state.json cannot be written no cycle changes a speed limit: the lease that would remember the owner's
+// own limit is not on disk, and the in-memory one must not be taken for saved by the next cycle.
+func TestThrottleNotChangedWhileStateUnsaved(t *testing.T) {
+	own := map[string]router.Shape{phone: {Rate: 20000}}
+	h := newThrottleHarness(t, own)
+	h.runUntil(t, tue.Add(10*time.Hour+25*time.Minute), 5*time.Minute) // under the limit yet
+	if !maps.Equal(h.r.shapes, own) {
+		t.Fatalf("precondition: %+v", h.r.shapes)
+	}
+	os.Remove(h.paths.State)
+	if err := os.Mkdir(h.paths.State, 0o755); err != nil { // the state file cannot be replaced
+		t.Fatal(err)
+	}
+	h.runUntil(t, tue.Add(11*time.Hour), 5*time.Minute)
+	if !maps.Equal(h.r.shapes, own) {
+		t.Errorf("speed limits changed without a saved lease: %+v", h.r.shapes)
+	}
+	if h.svc.Status().EnforceError == "" {
+		t.Error("failure not reported")
+	}
+	if err := os.Remove(h.paths.State); err != nil {
+		t.Fatal(err)
+	}
+	h.step(t, 5*time.Minute)
+	if h.r.shapes[phone] != (router.Shape{Rate: 1024}) {
+		t.Fatalf("after the state is writable again: %+v", h.r.shapes)
+	}
+	st, err := store.LoadState(h.paths.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := st.Shapes[phone]; l.Orig == nil || *l.Orig != own[phone] {
+		t.Errorf("lease on disk: %+v", l)
 	}
 }

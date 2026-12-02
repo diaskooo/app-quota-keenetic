@@ -128,13 +128,40 @@ func (s *Service) SetRCIToken(ctx context.Context, token string) error {
 	return nil
 }
 
-// RevokeRCIToken deletes appquota's RCI access tokens on the router: the last router call of an uninstall.
-// A failure is only logged: the files go anyway, and a token left behind is listed in the router's web
-// interface ("Users and access" → "Access tokens", label appquota).
-func (s *Service) RevokeRCIToken(ctx context.Context) {
+// Uninstalled reports whether the service is switched off (Uninstall).
+func (s *Service) Uninstalled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.st.Uninstalled
+}
+
+// CancelUninstall takes back the mark "switched off" of a removal that did not finish (its access token was not
+// revoked): the files stay, so the service — this one or the one started again — enforces as before, and the
+// removal can be repeated.
+func (s *Service) CancelUninstall() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.st.Uninstalled {
+		return nil
+	}
+	s.st.Uninstalled = false
+	s.dirty = true
+	if err := s.saveLocked(); err != nil {
+		return fmt.Errorf("сохранение состояния: %w", err)
+	}
+	s.log.Printf("удаление не завершено: сервис снова блокирует")
+	return nil
+}
+
+// RevokeRCIToken deletes appquota's RCI access tokens on the router: the last router call of an uninstall. On a
+// failure the removal stops (the files stay) and can be repeated: a token left behind keeps admin rights.
+func (s *Service) RevokeRCIToken(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
 	defer cancel()
 	if err := s.r.RevokeAccessToken(ctx); err != nil {
-		s.log.Printf("удаление: токен доступа appquota не удалён на роутере (удалите его в веб-интерфейсе роутера: «Пользователи и доступ» → «Токены доступа»): %v", err)
+		s.log.Printf("удаление: токен доступа appquota не удалён на роутере: %v", err)
+		return fmt.Errorf("токен доступа appquota не удалён на роутере — повторите удаление "+
+			"(или удалите токен с меткой appquota в веб-интерфейсе роутера: «Пользователи и доступ» → «Токены доступа»): %w", err)
 	}
+	return nil
 }

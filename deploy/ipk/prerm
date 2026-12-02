@@ -10,7 +10,7 @@ BIN=/opt/sbin/appquota
 
 if [ -x "$BIN" ]; then
 	if ! "$BIN" uninstall -config /opt/etc/appquota/config.json -state-dir /opt/var/appquota; then
-		echo "appquota: не удалось восстановить профили устройств — пакет не удалён, сервис остановлен." >&2
+		echo "appquota: удаление не завершено (причина выше) — пакет не удалён, сервис остановлен." >&2
 		echo "          Исправьте ошибку и повторите opkg remove appquota, или верните сервис в работу: $INIT start" >&2
 		exit 1
 	fi

@@ -244,7 +244,7 @@ func (l *Ledger) Ingest(in Input) (added int) {
 			n -= int64(l.hostMinutesIn(in.Rule, in.MAC, last-Minute(stepMin)+1, last-Minute(span)+1))
 			n = min(max(n, 0), span)
 		}
-		l.addBytes(in.Rule, in.MAC, last, unblockedShare(bytes, last, span, in.Blocked))
+		l.spreadBytes(in.Rule, in.MAC, last, span, bytes, in.Blocked)
 		for k := int64(0); k < n; k++ {
 			m := last - Minute(k)
 			if in.Blocked != nil && in.Blocked(m) {
@@ -259,19 +259,31 @@ func (l *Ledger) Ingest(in Input) (added int) {
 	return added
 }
 
-// unblockedShare is the part of a bucket's bytes that fell into minutes when the targets were not blocked
-// (a coarse bucket ending at minute last spans stepMin minutes; its bytes are taken as spread evenly).
-func unblockedShare(bytes int64, last Minute, stepMin int64, blocked func(Minute) bool) int64 {
-	if blocked == nil || bytes <= 0 {
-		return max(bytes, 0)
+// spreadBytes adds a bucket's bytes over its minutes (last-span, last], taken as spread evenly: a coarse bucket
+// across midnight gives each day its share, not all to the day of its last minute. Minutes when the targets were
+// blocked get nothing (the router's dropped retries are not usage); the sum of the rest is kept exactly.
+func (l *Ledger) spreadBytes(rule, mac string, last Minute, span, bytes int64, blocked func(Minute) bool) {
+	if bytes <= 0 || span <= 0 {
+		return
 	}
-	free := int64(0)
-	for k := int64(0); k < stepMin; k++ {
-		if !blocked(last - Minute(k)) {
-			free++
+	free := make([]Minute, 0, span)
+	for k := span - 1; k >= 0; k-- {
+		if m := last - Minute(k); blocked == nil || !blocked(m) {
+			free = append(free, m)
 		}
 	}
-	return bytes * free / stepMin
+	if len(free) == 0 {
+		return
+	}
+	n := int64(len(free))
+	total := bytes * n / span
+	for i, m := range free {
+		share := total / n
+		if int64(i) < total%n {
+			share++
+		}
+		l.addBytes(rule, mac, m, share)
+	}
 }
 
 // hostMinutesIn is how many active minutes of the host the rule has in [from, to).

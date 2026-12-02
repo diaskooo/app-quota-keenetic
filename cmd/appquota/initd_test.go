@@ -122,21 +122,32 @@ func TestInitStartStopStatus(t *testing.T) {
 }
 
 func TestInitIgnoresStalePidfile(t *testing.T) {
-	s, procs, _ := newTestInit(t)
 	// after a reboot the PID belongs to some other program
-	procs.table[42] = []string{"/sbin/ndm"}
-	os.MkdirAll(filepath.Dir(s.p.PID), 0o755)
-	os.WriteFile(s.p.PID, []byte("42\n"), 0o644)
+	tests := []struct {
+		name    string
+		foreign []string
+	}{
+		{"another program", []string{"/sbin/ndm"}},
+		{"another program's supervise", []string{"/opt/sbin/other", "supervise"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, procs, _ := newTestInit(t)
+			procs.table[42] = tt.foreign
+			os.MkdirAll(filepath.Dir(s.p.PID), 0o755)
+			os.WriteFile(s.p.PID, []byte("42\n"), 0o644)
 
-	if code := s.run("start"); code != 0 {
-		t.Fatalf("start: code %d", code)
-	}
-	if len(procs.table) != 2 {
-		t.Errorf("supervisor not started over a stale pidfile: %v", procs.table)
-	}
-	s.run("stop")
-	if procs.table[42] == nil || slices.Contains(procs.termed, 42) {
-		t.Errorf("stop touched a foreign process: termed %v", procs.termed)
+			if code := s.run("start"); code != 0 {
+				t.Fatalf("start: code %d", code)
+			}
+			if len(procs.table) != 2 {
+				t.Errorf("supervisor not started over a stale pidfile: %v", procs.table)
+			}
+			s.run("stop")
+			if procs.table[42] == nil || slices.Contains(procs.termed, 42) {
+				t.Errorf("stop touched a foreign process: termed %v", procs.termed)
+			}
+		})
 	}
 }
 
