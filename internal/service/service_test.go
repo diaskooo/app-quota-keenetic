@@ -40,6 +40,7 @@ type simRouter struct {
 
 	hosts        []router.Host
 	catalog      []router.CatalogItem
+	catalogErr   error
 	catalogCalls int
 	authErr      error
 	tags         map[string][]string // nil = "parent" has web access
@@ -66,6 +67,9 @@ func (r *simRouter) Hosts(ctx context.Context) ([]router.Host, error) { return r
 
 func (r *simRouter) Catalog(ctx context.Context) ([]router.CatalogItem, error) {
 	r.catalogCalls++
+	if r.catalogErr != nil {
+		return nil, r.catalogErr
+	}
 	return r.catalog, nil
 }
 

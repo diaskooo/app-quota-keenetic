@@ -28,6 +28,7 @@ type fakeCtl struct {
 	gotRaw    string
 	gotRev    string
 	catQ      string
+	catKind   router.TargetKind
 	catLimit  int
 	histDays  int
 	trafficQ  service.TrafficQuery
@@ -61,8 +62,8 @@ func (f *fakeCtl) UpdateConfig(raw []byte, rev string) (string, error) {
 func (f *fakeCtl) Hosts(ctx context.Context) ([]service.HostInfo, error) {
 	return []service.HostInfo{{Host: router.Host{MAC: "02:00:00:00:0a:01", Name: "<b>TAB</b>", Active: true}, Known: true, Random: true}}, nil
 }
-func (f *fakeCtl) Catalog(ctx context.Context, q string, limit int) ([]router.CatalogItem, error) {
-	f.catQ, f.catLimit = q, limit
+func (f *fakeCtl) Catalog(ctx context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error) {
+	f.catQ, f.catKind, f.catLimit = q, kind, limit
 	return nil, nil
 }
 func (f *fakeCtl) History(days int) (service.History, error) {
@@ -311,6 +312,12 @@ func TestQueryParamsAreClamped(t *testing.T) {
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" || f.catQ != "you" || f.catLimit != 200 {
 		t.Errorf("catalog: code=%d body=%s q=%q limit=%d", rec.Code, rec.Body, f.catQ, f.catLimit)
 	}
+	if rec := do(h, http.MethodGet, "/api/catalog?kind=group", "", false); rec.Code != http.StatusOK || f.catKind != router.KindGroup {
+		t.Errorf("catalog kind=group: code=%d kind=%q", rec.Code, f.catKind)
+	}
+	if rec := do(h, http.MethodGet, "/api/catalog?kind=app", "", false); rec.Code != http.StatusBadRequest {
+		t.Errorf("catalog kind=app: code=%d, want 400", rec.Code)
+	}
 	do(h, http.MethodGet, "/api/history?days=-5", "", false)
 	if f.histDays != 1 {
 		t.Errorf("history days = %d, want clamped to 1", f.histDays)
@@ -436,14 +443,16 @@ func TestTrafficParams(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "<i>") {
 		t.Errorf("names must be JSON-escaped: %s", rec.Body)
 	}
-	rec = do(h, http.MethodGet, "/api/traffic?mac=02:00:00:00:0A:01&app=89&by=host&range=1h", "", false)
-	if rec.Code != http.StatusOK || f.trafficQ != (service.TrafficQuery{MAC: "02:00:00:00:0A:01", App: 89, By: "host", Range: "1h"}) {
+	rec = do(h, http.MethodGet, "/api/traffic?mac=02:00:00:00:0A:01&app=89&group=2069&by=host&range=1h", "", false)
+	if rec.Code != http.StatusOK || f.trafficQ != (service.TrafficQuery{MAC: "02:00:00:00:0A:01", App: 89, Group: 2069, By: "host", Range: "1h"}) {
 		t.Errorf("explicit: code=%d query=%+v", rec.Code, f.trafficQ)
 	}
 	for path, code := range map[string]int{
 		"/api/traffic?mac=evil": http.StatusBadRequest,
 		"/api/traffic?app=-1":   http.StatusBadRequest,
 		"/api/traffic?app=yt":   http.StatusBadRequest,
+		"/api/traffic?group=0":  http.StatusBadRequest,
+		"/api/traffic?group=x":  http.StatusBadRequest,
 		"/api/traffic?range=2h": http.StatusBadRequest,
 		"/api/traffic?range=1d": http.StatusBadGateway,
 	} {

@@ -48,7 +48,7 @@ type Controller interface {
 	Config() (*store.Config, string)
 	UpdateConfig(raw []byte, ifRevision string) (string, error)
 	Hosts(ctx context.Context) ([]service.HostInfo, error)
-	Catalog(ctx context.Context, q string, limit int) ([]router.CatalogItem, error)
+	Catalog(ctx context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error)
 	History(days int) (service.History, error)
 	Traffic(ctx context.Context, q service.TrafficQuery) (service.Traffic, error)
 	LANAddrs() ([]service.LANAddr, error)
@@ -176,7 +176,12 @@ func NewHandler(c Controller, now func() time.Time) http.Handler {
 		writeJSON(w, http.StatusOK, hosts)
 	})
 	mux.HandleFunc("GET /api/catalog", func(w http.ResponseWriter, r *http.Request) {
-		items, err := c.Catalog(r.Context(), r.URL.Query().Get("q"), intParam(r, "limit", 30, 1, 200))
+		kind := router.TargetKind(r.URL.Query().Get("kind"))
+		if kind != "" && kind != router.KindApplication && kind != router.KindGroup {
+			writeError(w, http.StatusBadRequest, "kind: application или group")
+			return
+		}
+		items, err := c.Catalog(r.Context(), r.URL.Query().Get("q"), kind, intParam(r, "limit", 30, 1, 200))
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
@@ -208,6 +213,14 @@ func NewHandler(c Controller, now func() time.Time) http.Handler {
 				return
 			}
 			q.App = n
+		}
+		if g := p.Get("group"); g != "" {
+			n, err := strconv.Atoi(g)
+			if err != nil || n <= 0 {
+				writeError(w, http.StatusBadRequest, "group: ожидается id категории")
+				return
+			}
+			q.Group = n
 		}
 		t, err := c.Traffic(r.Context(), q)
 		switch {

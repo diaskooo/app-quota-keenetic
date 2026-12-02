@@ -51,6 +51,9 @@ type Target struct {
 	Kind  router.TargetKind `json:"kind"`
 	ID    int               `json:"id"`
 	Short string            `json:"short"`
+	// Group is the catalog group (category) of an application target, 0 if unknown (older configs).
+	// It lets validation reject an application whose category is already a target of the same rule.
+	Group int `json:"group,omitempty"`
 }
 
 // RouterTarget returns the router-level identity of the target.
@@ -204,6 +207,12 @@ func (c *Config) Validate() error {
 			add("%s: нет ни одного приложения или категории", where)
 		}
 		tseen := map[router.Target]bool{}
+		ruleGroups := map[int]string{}
+		for _, t := range r.Targets {
+			if t.Kind == router.KindGroup {
+				ruleGroups[t.ID] = t.Short
+			}
+		}
 		for _, t := range r.Targets {
 			if t.Kind != router.KindApplication && t.Kind != router.KindGroup {
 				add("%s: неизвестный тип цели %q", where, t.Kind)
@@ -218,6 +227,17 @@ func (c *Config) Validate() error {
 			}
 			if tseen[t.RouterTarget()] {
 				add("%s: цель %s/%d повторяется", where, t.Kind, t.ID)
+			}
+			if t.Kind == router.KindApplication && t.Group != 0 {
+				if g, ok := ruleGroups[t.Group]; ok {
+					add("%s: приложение %q уже входит в выбранную категорию %q — уберите приложение или категорию", where, t.Short, g)
+				}
+			}
+			if t.Kind != router.KindApplication && t.Group != 0 {
+				add("%s: у категории %q не может быть поля group", where, t.Short)
+			}
+			if t.Group < 0 {
+				add("%s: отрицательный group у цели %q", where, t.Short)
 			}
 			tseen[t.RouterTarget()] = true
 		}

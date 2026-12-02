@@ -266,6 +266,7 @@ function windowsText(ws) {
 }
 
 function viewRules() {
+  ensureCategories();
   const out = [];
   for (const r of S.cfg.rules) {
     out.push(h('div', { class: 'card' + (r.enabled ? '' : ' dim') },
@@ -278,7 +279,7 @@ function viewRules() {
             if (err) { toast(err, true); e.target.checked = !on; }
           },
         }), 'вкл')),
-      h('div', { class: 'row', style: null }, r.targets.map(t => h('span', { class: 'chip' }, (t.kind === 'group' ? 'категория: ' : '') + t.short))),
+      h('div', { class: 'row', style: null }, r.targets.map(t => h('span', { class: 'chip' }, targetLabel(t)))),
       h('div', { class: 'muted' }, `Лимит: будни ${fmtMin(r.limit_min.weekday)}, выходные ${fmtMin(r.limit_min.weekend)} · Время: ${windowsText(r.windows)}`),
       h('div', { class: 'actions' },
         h('button', { class: 'btn', onclick: () => { S.draft = Object.assign({ windows: [], targets: [] }, clone(r), { _new: false }); S.draftErr = ''; render(); } }, 'Изменить'),
@@ -301,23 +302,91 @@ function startRule() {
   render();
 }
 
+// ---------- Catalog (categories and applications of the traffic classifier) ----------
+// The service keeps the catalog in memory; the page additionally keeps the category list (~50 items) and
+// the application searches it made, so reopening the editor or typing the same query costs no request.
+const CAT = { groups: null, loading: null, err: '', search: new Map() };
+const CAT_SEARCH_MAX = 100;
+
+function catName(it) { return it.long || it.short; }
+
+function loadCategories() {
+  if (CAT.groups) return Promise.resolve(CAT.groups);
+  if (!CAT.loading) {
+    CAT.loading = api('GET', '/api/catalog?kind=group&limit=200')
+      .then(items => {
+        CAT.groups = items.slice().sort((a, b) => catName(a).localeCompare(catName(b), 'ru'));
+        CAT.err = '';
+        return CAT.groups;
+      })
+      .finally(() => { CAT.loading = null; });
+  }
+  return CAT.loading;
+}
+
+// ensureCategories starts loading the category list once and re-renders when it arrives.
+function ensureCategories() {
+  if (CAT.groups || CAT.loading || CAT.err) return;
+  loadCategories().then(() => render(), e => { CAT.err = e.message; render(); });
+}
+
+async function searchApps(q) {
+  const key = q.toLowerCase();
+  if (CAT.search.has(key)) return CAT.search.get(key);
+  const items = await api('GET', '/api/catalog?kind=application&limit=40&q=' + encodeURIComponent(q));
+  if (CAT.search.size >= CAT_SEARCH_MAX) CAT.search.clear();
+  CAT.search.set(key, items);
+  return items;
+}
+
+function categoryName(id, fallback) {
+  const g = (CAT.groups || []).find(x => x.id === id);
+  return g ? catName(g) : fallback;
+}
+function targetLabel(t) { return t.kind === 'group' ? 'категория: ' + categoryName(t.id, t.short) : t.short; }
+
 let searchTimer, searchSeq = 0;
 function viewRuleEditor() {
   const d = S.draft;
+  ensureCategories();
+  const groups = d.targets.filter(t => t.kind === 'group');
+  const apps = d.targets.filter(t => t.kind !== 'group');
+  const chosen = new Set(groups.map(t => t.id));
+  const chip = (t, label) => h('span', { class: 'chip' }, label,
+    h('button', { 'aria-label': 'Убрать ' + label, onclick: () => { d.targets = d.targets.filter(x => x !== t); render(); } }, '×'));
+  const chips = (list, label) => h('div', { class: 'row' }, list.length ? list.map(t => chip(t, label(t))) : h('span', { class: 'muted' }, 'не выбрано'));
+
+  // categories: a select of the ones not chosen yet; choosing one drops its applications (counted by it already)
+  const addCategory = id => {
+    const g = (CAT.groups || []).find(x => x.id === id);
+    if (!g) return;
+    const inside = d.targets.filter(t => t.kind !== 'group' && t.group === id);
+    d.targets = d.targets.filter(t => !inside.includes(t));
+    d.targets.push({ kind: 'group', id: g.id, short: g.short });
+    if (inside.length) toast(`Убраны приложения категории «${catName(g)}»: ${inside.map(t => t.short).join(', ')} — их трафик уже учитывается`);
+    render();
+  };
+  let categories;
+  if (CAT.groups) {
+    categories = h('select', { id: 'rcat', onchange: e => addCategory(+e.target.value) },
+      h('option', { value: '' }, '+ Добавить категорию'),
+      CAT.groups.filter(g => !chosen.has(g.id)).map(g => h('option', { value: g.id }, catName(g))));
+  } else if (CAT.err) {
+    categories = h('div', { class: 'row' }, h('span', { class: 'err' }, 'Категории: ' + CAT.err),
+      h('button', { class: 'btn', onclick: () => { CAT.err = ''; render(); } }, 'Повторить'));
+  } else {
+    categories = h('div', { class: 'muted' }, 'Загрузка категорий…');
+  }
+
   const results = h('div', { class: 'results', hidden: true });
   const search = h('input', {
-    type: 'search', placeholder: 'Найти приложение или категорию: youtube, tiktok, games…', autocomplete: 'off',
+    id: 'rapp', type: 'search', placeholder: 'Найти приложение: youtube, tiktok, roblox…', autocomplete: 'off',
     oninput: e => {
       clearTimeout(searchTimer);
       const q = e.target.value.trim();
       searchTimer = setTimeout(() => runSearch(q, results), 250);
     },
-    onfocus: e => { if (!e.target.value) runSearch('', results); },
   });
-
-  const targets = h('div', { class: 'row' }, d.targets.length ? d.targets.map((t, i) => h('span', { class: 'chip' },
-    (t.kind === 'group' ? 'категория: ' : '') + t.short,
-    h('button', { 'aria-label': 'Убрать ' + t.short, onclick: () => { d.targets.splice(i, 1); render(); } }, '×'))) : h('span', { class: 'muted' }, 'не выбрано'));
 
   const num = (obj, key) => h('input', { type: 'number', min: 0, max: 1440, step: 5, value: obj[key], oninput: e => { obj[key] = parseInt(e.target.value, 10) || 0; } });
 
@@ -338,8 +407,13 @@ function viewRuleEditor() {
       h('div', { class: 'row', style: null }, h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: d.enabled, onchange: e => { d.enabled = e.target.checked; } }), 'Правило включено')),
       h('label', { class: 'field', for: 'rgroup' }, 'Для каких устройств'),
       h('select', { id: 'rgroup', onchange: e => { d.group = e.target.value; } }, S.cfg.groups.map(g => h('option', { value: g.id, selected: g.id === d.group ? 'selected' : null }, `${g.name} (${g.hosts.length} устр.)`))),
-      h('label', { class: 'field' }, 'Приложения и категории (время считается общим)'),
-      targets, search, results,
+      h('label', { class: 'field', for: 'rcat' }, 'Категории'),
+      chips(groups, t => categoryName(t.id, t.short)),
+      categories,
+      h('label', { class: 'field', for: 'rapp' }, 'Приложения'),
+      chips(apps, t => t.short),
+      search, results,
+      h('div', { class: 'muted' }, 'Время всех выбранных категорий и приложений считается общим. Категория учитывает все свои приложения — добавлять их отдельно не нужно.'),
       h('label', { class: 'field' }, 'Лимит в день, минут'),
       h('div', { class: 'row' }, h('span', { class: 'inline' }, 'будни', num(d.limit_min, 'weekday')), h('span', { class: 'inline' }, 'выходные', num(d.limit_min, 'weekend'))),
       h('label', { class: 'field' }, 'Когда разрешено пользоваться'),
@@ -359,20 +433,30 @@ function viewRuleEditor() {
 
 async function runSearch(q, box) {
   const seq = ++searchSeq;
+  if (!q) { box.hidden = true; box.replaceChildren(); return; }
   box.hidden = false;
-  box.replaceChildren(h('div', { class: 'muted', style: null }, 'Поиск…'));
+  const cached = CAT.search.get(q.toLowerCase());
+  if (!cached) box.replaceChildren(h('div', { class: 'muted', style: null }, 'Поиск…'));
   let items;
-  try { items = await api('GET', '/api/catalog?limit=40&q=' + encodeURIComponent(q)); } catch (e) { box.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
+  try { items = cached || await searchApps(q); } catch (e) { box.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
   if (seq !== searchSeq) return;
   const d = S.draft;
   if (!d) return;
   if (!items.length) { box.replaceChildren(h('div', { class: 'muted' }, 'Ничего не найдено')); return; }
   box.replaceChildren(...items.map(it => {
-    const chosen = d.targets.some(t => t.kind === it.kind && t.id === it.id);
+    const added = d.targets.some(t => t.kind === it.kind && t.id === it.id);
+    const inCategory = it.group_id && d.targets.some(t => t.kind === 'group' && t.id === it.group_id);
     return h('button', {
-      type: 'button', disabled: chosen,
-      onclick: () => { d.targets.push({ kind: it.kind, id: it.id, short: it.short }); render(); },
-    }, h('span', { class: 'grow' }, it.long || it.short), h('span', { class: 'muted' }, it.kind === 'group' ? 'категория' : (it.group || '')), chosen ? '✓' : '');
+      type: 'button', disabled: added || inCategory,
+      title: inCategory ? 'Категория уже выбрана — приложение учитывается в ней' : null,
+      onclick: () => {
+        const t = { kind: it.kind, id: it.id, short: it.short };
+        if (it.group_id) t.group = it.group_id;
+        d.targets.push(t);
+        render();
+      },
+    }, h('span', { class: 'grow' }, it.long || it.short),
+    h('span', { class: 'muted' }, inCategory ? `в категории «${it.group}»` : (it.group || '')), added ? '✓' : '');
   }));
 }
 
@@ -546,7 +630,7 @@ function chart(rows) {
 const TR_RANGES = [['3m', '3 мин'], ['1h', '1 час'], ['3h', '3 часа'], ['1d', '1 день']];
 const TR_BY = [['app', 'Приложения'], ['group', 'Категории'], ['host', 'Устройства']];
 const TR_SLOTS = 7; // categorical colors --c1..--c7; the tail folds into "Другие" (--c-other)
-const TR = { by: 'app', mac: '', app: '', range: '3h', speed: false, data: null, err: '', loading: false, loadedAt: 0, slots: {} };
+const TR = { by: 'app', mac: '', app: '', group: '', range: '3h', speed: false, data: null, err: '', loading: false, loadedAt: 0, slots: {} };
 
 async function loadTraffic() {
   if (TR.loading) return;
@@ -554,12 +638,18 @@ async function loadTraffic() {
   const q = new URLSearchParams({ by: TR.by, range: TR.range });
   if (TR.mac) q.set('mac', TR.mac);
   if (TR.app && TR.by !== 'group') q.set('app', TR.app);
+  if (TR.group) q.set('group', TR.group);
   try {
     TR.data = await api('GET', '/api/traffic?' + q);
     TR.err = '';
     assignSlots(TR.data.series);
   } catch (e) { TR.err = e.message; } finally { TR.loading = false; TR.loadedAt = Date.now(); }
   if (S.tab === 'traffic') render();
+}
+// pickTrafficGroup narrows the chart to a category; a chosen application of another category is dropped.
+function pickTrafficGroup(group) {
+  const app = TR.data && (TR.data.apps || []).find(o => o.id === TR.app);
+  setTraffic({ group, app: group && app && app.group !== group ? '' : TR.app });
 }
 function setTraffic(patch) { Object.assign(TR, patch, { allRows: false }); TR.data = null; render(); loadTraffic(); }
 
@@ -615,9 +705,10 @@ function viewTraffic() {
       segmented(TR_RANGES, TR.range, v => setTraffic({ range: v }), 'Период')),
     h('div', { class: 'row', style: null },
       h('select', { 'aria-label': 'Устройство', onchange: e => setTraffic({ mac: e.target.value }) }, opts(d && d.hosts, TR.mac, 'Все устройства')),
+      h('select', { 'aria-label': 'Категория', onchange: e => pickTrafficGroup(e.target.value) }, opts(d && d.groups, TR.group, 'Все категории')),
       h('select', { 'aria-label': 'Приложение', disabled: TR.by === 'group', title: TR.by === 'group' ? 'В разбивке по категориям приложение не выбирается' : null, onchange: e => setTraffic({ app: e.target.value }) },
-        opts(d && d.apps, TR.app, 'Все приложения')),
-      (TR.mac || TR.app) ? h('button', { class: 'btn', onclick: () => setTraffic({ mac: '', app: '' }) }, 'Сбросить') : null));
+        opts(d && d.apps && d.apps.filter(o => !TR.group || o.group === TR.group), TR.app, TR.group ? 'Все приложения категории' : 'Все приложения')),
+      (TR.mac || TR.app || TR.group) ? h('button', { class: 'btn', onclick: () => setTraffic({ mac: '', app: '', group: '' }) }, 'Сбросить') : null));
 
   if (TR.err) return [filters, h('div', { class: 'banner bad' }, 'Трафик: ' + TR.err)];
   if (!d) return [filters, h('p', { class: 'muted' }, 'Загрузка…')];
@@ -643,8 +734,10 @@ function viewTraffic() {
 // or device.
 function trafficLegend(d) {
   return h('div', { class: 'legend tlegend' }, d.series.map(x => {
-    const go = x.key === 'other' || d.by === 'group' ? null
-      : d.by === 'host' ? () => setTraffic({ mac: x.key, by: 'app' }) : () => setTraffic({ app: x.key.split('/')[1], by: 'host' });
+    const id = x.key.split('/')[1];
+    const go = x.key === 'other' ? null
+      : d.by === 'group' ? () => setTraffic({ group: id, app: '', by: 'app' })
+        : d.by === 'host' ? () => setTraffic({ mac: x.key, by: 'app' }) : () => setTraffic({ app: id, by: 'host' });
     const sq = h('span', { class: 'sq' });
     sq.style.background = seriesColor(x.key);
     const body = [sq, h('span', {}, x.name), h('span', { class: 'muted' }, ' ' + fmtBytes(x.total))];
@@ -666,7 +759,9 @@ function trafficTable(d) {
     h('tbody', {}, rows.map(r => {
       const sq = h('span', { class: 'sq' });
       sq.style.background = seriesColor(r.series);
-      const appGo = group || TR.app === r.key.split('/')[1] ? null : () => setTraffic({ app: r.key.split('/')[1], by: 'host' });
+      const id = r.key.split('/')[1];
+      const appGo = group ? () => setTraffic({ group: id, app: '', by: 'app' })
+        : TR.app === id ? null : () => setTraffic({ app: id, by: 'host' });
       const hostGo = TR.mac === r.mac ? null : () => setTraffic({ mac: r.mac, by: group ? 'group' : 'app' });
       return h('tr', {},
         h('td', {}, h('div', { class: 'cellname' }, sq, h('span', {}, link(r.name, appGo), r.sub ? h('span', { class: 'muted sub' }, ' · ' + r.sub) : null))),
@@ -676,7 +771,7 @@ function trafficTable(d) {
     }))),
   d.rows.length > TR_ROWS ? h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: () => { TR.allRows = !TR.allRows; render(); } },
     TR.allRows ? 'Свернуть' : `Показать все (${d.rows.length})`)) : null,
-  h('div', { class: 'muted' }, group ? 'Нажмите на устройство, чтобы увидеть его трафик по категориям.' : 'Нажмите на приложение или устройство, чтобы показать только его.')];
+  h('div', { class: 'muted' }, group ? 'Нажмите на категорию, чтобы увидеть её приложения, или на устройство — его трафик по категориям.' : 'Нажмите на приложение или устройство, чтобы показать только его.')];
 }
 
 // trafficChart draws stacked bars per bin (largest series at the base) with a per-bin hover tooltip.

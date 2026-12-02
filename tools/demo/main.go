@@ -55,6 +55,23 @@ var apps = []struct {
 	{router.Target{Kind: router.KindApplication, ID: 512}, "steam", "Steam", "Gaming"},
 }
 
+// groups are the demo's NTCE categories (application groups).
+var groups = []router.CatalogItem{
+	{Kind: router.KindGroup, ID: 2050, Short: "gaming", Long: "Gaming"},
+	{Kind: router.KindGroup, ID: 2055, Short: "messaging", Long: "Messaging"},
+	{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"},
+	{Kind: router.KindGroup, ID: 2061, Short: "social-networks", Long: "Social networks"},
+}
+
+func groupID(name string) int {
+	for _, g := range groups {
+		if g.Long == name {
+			return g.ID
+		}
+	}
+	return 0
+}
+
 type demo struct {
 	mu     sync.Mutex
 	cfg    *store.Config
@@ -282,19 +299,18 @@ func (d *demo) Hosts(context.Context) ([]service.HostInfo, error) {
 	return out, nil
 }
 
-func (d *demo) Catalog(_ context.Context, q string, limit int) ([]router.CatalogItem, error) {
-	all := []router.CatalogItem{
-		{Kind: router.KindGroup, ID: 2050, Short: "gaming", Long: "Gaming"},
-		{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"},
-		{Kind: router.KindGroup, ID: 2061, Short: "social-networks", Long: "Social networks"},
-	}
+func (d *demo) Catalog(_ context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error) {
+	all := append([]router.CatalogItem(nil), groups...)
 	for _, a := range apps {
-		all = append(all, router.CatalogItem{Kind: router.KindApplication, ID: a.t.ID, Short: a.short, Long: a.long, Group: a.group})
+		all = append(all, router.CatalogItem{Kind: router.KindApplication, ID: a.t.ID, Short: a.short, Long: a.long, Group: a.group, GroupID: groupID(a.group)})
 	}
-	var out []router.CatalogItem
+	out := []router.CatalogItem{}
 	q = strings.ToLower(q)
 	for _, it := range all {
-		if q == "" || strings.Contains(strings.ToLower(it.Short+" "+it.Long), q) {
+		if kind != "" && it.Kind != kind {
+			continue
+		}
+		if q == "" && it.Kind == router.KindGroup || q != "" && strings.Contains(strings.ToLower(it.Short+" "+it.Long), q) {
 			out = append(out, it)
 		}
 	}
@@ -368,7 +384,7 @@ func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traff
 	series := map[string]*service.TrafficSeries{}
 	var order []string
 	for i, p := range pairs {
-		if q.MAC != "" && p.mac != q.MAC || q.App != 0 && apps[p.app].t.ID != q.App {
+		if q.MAC != "" && p.mac != q.MAC || q.App != 0 && apps[p.app].t.ID != q.App || q.Group != 0 && groupID(apps[p.app].group) != q.Group {
 			continue
 		}
 		akey, aname, asub := app(i)
@@ -377,7 +393,7 @@ func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traff
 		case "host":
 			key, name, sub = p.mac, hostNames[p.mac], p.mac
 		case "group":
-			key, name = "group/"+asub, asub
+			key, name = "group/"+strconv.Itoa(groupID(asub)), asub
 			sub = ""
 		}
 		s := series[key]
@@ -410,7 +426,10 @@ func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traff
 		t.Hosts = append(t.Hosts, service.TrafficOption{ID: mac, Name: hostNames[mac], Sub: mac})
 	}
 	for _, a := range apps {
-		t.Apps = append(t.Apps, service.TrafficOption{ID: strconv.Itoa(a.t.ID), Name: a.long, Sub: a.group})
+		t.Apps = append(t.Apps, service.TrafficOption{ID: strconv.Itoa(a.t.ID), Name: a.long, Sub: a.group, Group: strconv.Itoa(groupID(a.group))})
+	}
+	for _, g := range groups {
+		t.Groups = append(t.Groups, service.TrafficOption{ID: strconv.Itoa(g.ID), Name: g.Long})
 	}
 	return t, nil
 }

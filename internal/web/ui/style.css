@@ -231,6 +231,7 @@ input[type=time] { width: auto; }
 .results button { display: flex; width: 100%; text-align: left; gap: 8px; align-items: baseline; background: none; border: 0; border-top: 1px solid var(--stroke); padding: 8px 12px; color: var(--text); font: inherit; cursor: pointer; }
 .results button:first-child { border-top: 0; }
 .results button:hover { background: var(--menu-active); }
+.results button:disabled, .results button:disabled:hover { cursor: default; background: none; color: var(--text-gray); }
 
 /* pickers (segmented buttons): weekdays and the traffic switches */
 .days, .seg { display: inline-flex; flex-wrap: wrap; }

@@ -151,7 +151,9 @@ func (s *Service) runCycle(ctx context.Context) time.Duration {
 	if err != nil {
 		s.log.Printf("цикл: %v", err)
 	}
-	s.dropIdleCatalog(s.now())
+	if err == nil {
+		s.refreshCatalog(ctx)
+	}
 	interval := s.pollInterval() // the config can change through the API
 	s.mu.Lock()
 	synced := s.status.ClockSynced

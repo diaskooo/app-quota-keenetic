@@ -68,6 +68,14 @@ func TestParseConfigRejects(t *testing.T) {
 		{"target name unusable in CLI", func(s string) string {
 			return strings.Replace(s, `"short": "youtube-kids"`, `"short": "Keenetic Cloud"`, 1)
 		}, "нельзя использовать в профиле"},
+		{"application inside a chosen category", func(s string) string {
+			return strings.Replace(s, `{"kind": "application", "id": 2087, "short": "youtube-kids"}`,
+				`{"kind": "application", "id": 2087, "short": "youtube-kids", "group": 2056}, {"kind": "group", "id": 2056, "short": "streaming"}`, 1)
+		}, `приложение "youtube-kids" уже входит в выбранную категорию "streaming"`},
+		{"group field on a category", func(s string) string {
+			return strings.Replace(s, `{"kind": "application", "id": 2087, "short": "youtube-kids"}`,
+				`{"kind": "group", "id": 2056, "short": "streaming", "group": 2056}`, 1)
+		}, "не может быть поля group"},
 		{"bad target kind", func(s string) string {
 			return strings.Replace(s, `"kind": "application", "id": 28`, `"kind": "app", "id": 28`, 1)
 		}, `неизвестный тип цели "app"`},
@@ -100,6 +108,18 @@ func TestParseConfigRejects(t *testing.T) {
 				t.Errorf("err = %v, want containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestParseConfigAllowsApplicationOfAnotherCategory(t *testing.T) {
+	cfg := strings.Replace(validConfig, `{"kind": "application", "id": 2087, "short": "youtube-kids"}`,
+		`{"kind": "application", "id": 2087, "short": "youtube-kids", "group": 2056}, {"kind": "group", "id": 2050, "short": "gaming"}`, 1)
+	c, err := ParseConfig([]byte(cfg))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if got := c.Rules[0].Targets[1].Group; got != 2056 {
+		t.Errorf("target group = %d, want 2056 kept", got)
 	}
 }
 

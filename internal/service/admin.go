@@ -20,12 +20,13 @@ import (
 	"github.com/diaskooo/app-quota-keenetic/internal/usage"
 )
 
-// Catalog cache tuning: the classifier catalog is ~3700 items; it is loaded on first use and dropped when
-// nobody searched for a while, to keep the resident set small.
+// Catalog cache tuning: the classifier catalog is ~3700 items (~0.5 MB in memory; reading it from the router
+// takes seconds). It stays loaded: the poll cycle loads it after start and refreshes it once per catalogTTL,
+// so searches and chart names never wait for the router.
 const (
-	catalogTTL  = 24 * time.Hour
-	catalogIdle = 15 * time.Minute
-	seenRecent  = 24 * time.Hour
+	catalogTTL   = 24 * time.Hour
+	catalogRetry = 10 * time.Minute // after a failed load
+	seenRecent   = 24 * time.Hour
 )
 
 // ErrConflict means the config changed since the client read it.
@@ -38,10 +39,11 @@ func (e *ConfigError) Error() string { return e.Err.Error() }
 func (e *ConfigError) Unwrap() error { return e.Err }
 
 type catalogCache struct {
-	mu       sync.Mutex
-	items    []router.CatalogItem
-	loaded   time.Time
-	lastUsed time.Time
+	mu      sync.Mutex
+	items   []router.CatalogItem
+	loaded  time.Time // of items
+	tried   time.Time // last load attempt
+	failing bool      // the last attempt failed (logged once per failure streak)
 }
 
 // pollInterval is the current poll interval (the config can change at runtime).
@@ -305,7 +307,7 @@ func (s *Service) Hosts(ctx context.Context) ([]HostInfo, error) {
 
 // Catalog searches applications and groups by short or long name (case-insensitive). Groups come first,
 // then exact short-name matches, then the rest by name. An empty query returns the groups.
-func (s *Service) Catalog(ctx context.Context, q string, limit int) ([]router.CatalogItem, error) {
+func (s *Service) Catalog(ctx context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error) {
 	items, err := s.catalogItems(ctx)
 	if err != nil {
 		return nil, err
@@ -313,10 +315,10 @@ func (s *Service) Catalog(ctx context.Context, q string, limit int) ([]router.Ca
 	q = strings.ToLower(strings.TrimSpace(q))
 	var out []router.CatalogItem
 	for _, it := range items {
-		if !store.ValidShort(it.Short) {
-			continue // cannot be put into a filter profile command
+		if !store.ValidShort(it.Short) || (kind != "" && it.Kind != kind) {
+			continue // cannot be put into a filter profile command, or not the requested kind
 		}
-		if q == "" {
+		if q == "" { // categories are listed without a query; applications need one
 			if it.Kind == router.KindGroup {
 				out = append(out, it)
 			}
@@ -350,31 +352,60 @@ func (s *Service) Catalog(ctx context.Context, q string, limit int) ([]router.Ca
 	return out, nil
 }
 
+// catalogItems returns the cached catalog, loading it only when there is none yet (a request before the first
+// poll cycle). A catalog older than catalogTTL is still served: refreshCatalog replaces it.
 func (s *Service) catalogItems(ctx context.Context) ([]router.CatalogItem, error) {
 	s.cat.mu.Lock()
 	defer s.cat.mu.Unlock()
-	now := s.now()
-	s.cat.lastUsed = now
-	if s.cat.items != nil && now.Sub(s.cat.loaded) < catalogTTL {
+	if s.cat.items != nil {
 		return s.cat.items, nil
+	}
+	now := s.now()
+	s.cat.tried = now
+	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
+	defer cancel()
+	items, err := s.r.Catalog(ctx)
+	if err != nil || len(items) == 0 {
+		return nil, fmt.Errorf("каталог приложений: %w", orEmptyCatalog(err))
+	}
+	s.cat.items, s.cat.loaded, s.cat.failing = items, now, false
+	return items, nil
+}
+
+// refreshCatalog keeps the catalog loaded (called from the poll cycle): the first load right after start,
+// then once per catalogTTL; a failed attempt is retried after catalogRetry and the old catalog stays.
+// The router is read outside the lock, so searches keep using the old catalog meanwhile.
+func (s *Service) refreshCatalog(ctx context.Context) {
+	s.cat.mu.Lock()
+	now := s.now()
+	due := (s.cat.items == nil || now.Sub(s.cat.loaded) >= catalogTTL) && now.Sub(s.cat.tried) >= catalogRetry
+	if due {
+		s.cat.tried = now
+	}
+	s.cat.mu.Unlock()
+	if !due {
+		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
 	defer cancel()
 	items, err := s.r.Catalog(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("каталог приложений: %w", err)
-	}
-	s.cat.items, s.cat.loaded = items, now
-	return items, nil
-}
-
-// dropIdleCatalog frees the catalog when nobody used it recently (called from the poll cycle).
-func (s *Service) dropIdleCatalog(now time.Time) {
 	s.cat.mu.Lock()
 	defer s.cat.mu.Unlock()
-	if s.cat.items != nil && now.Sub(s.cat.lastUsed) > catalogIdle {
-		s.cat.items = nil
+	if err != nil || len(items) == 0 {
+		if !s.cat.failing {
+			s.log.Printf("каталог приложений: %v (повтор через %v)", orEmptyCatalog(err), catalogRetry)
+		}
+		s.cat.failing = true
+		return
 	}
+	s.cat.items, s.cat.loaded, s.cat.failing = items, now, false
+}
+
+func orEmptyCatalog(err error) error {
+	if err != nil {
+		return err
+	}
+	return errors.New("роутер вернул пустой каталог")
 }
 
 // History is the daily usage for the UI: closed days from history.json plus today so far.

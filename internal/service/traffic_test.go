@@ -17,11 +17,12 @@ import (
 const pc = "00:00:5e:00:53:01"
 
 var (
-	trafficNow = time.Date(2026, 12, 1, 16, 0, 30, 0, zone)
-	appYT      = router.Target{Kind: router.KindApplication, ID: 28}
-	appPin     = router.Target{Kind: router.KindApplication, ID: 89}
-	appWA      = router.Target{Kind: router.KindApplication, ID: 438}
-	grpSocial  = router.Target{Kind: router.KindGroup, ID: 2069}
+	trafficNow   = time.Date(2026, 12, 1, 16, 0, 30, 0, zone)
+	appYT        = router.Target{Kind: router.KindApplication, ID: 28}
+	appPin       = router.Target{Kind: router.KindApplication, ID: 89}
+	appWA        = router.Target{Kind: router.KindApplication, ID: 438}
+	grpSocial    = router.Target{Kind: router.KindGroup, ID: 2069}
+	grpStreaming = router.Target{Kind: router.KindGroup, ID: 2056}
 )
 
 const trafficUptime = 10000.0
@@ -51,9 +52,10 @@ func trafficFake() *router.Fake {
 	f.HostList = []router.Host{{MAC: tablet, Name: "TAB-01"}, {MAC: phone, Name: "Телефон"}, {MAC: pc, Name: "home pc"}}
 	f.Items = []router.CatalogItem{
 		{Kind: router.KindApplication, ID: 28, Short: "youtube", Long: "YouTube", Group: "Streaming"},
-		{Kind: router.KindApplication, ID: 89, Short: "pinterest", Long: "Pinterest (encrypted)", Group: "Social"},
+		{Kind: router.KindApplication, ID: 89, Short: "pinterest", Long: "Pinterest (encrypted)", Group: "Social", GroupID: 2069},
 		{Kind: router.KindApplication, ID: 438, Short: "whatsapp", Long: "WhatsApp (application) (chat)", Group: "Messaging"},
 		{Kind: router.KindGroup, ID: 2069, Short: "social", Long: "Social"},
+		{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"},
 	}
 	return f
 }
@@ -157,6 +159,54 @@ func TestTrafficOneHostByGroup(t *testing.T) {
 	}
 	if len(tr.Series) != 1 || tr.Series[0].Name != "Social" || tr.Total != 77 {
 		t.Errorf("series %+v", tr.Series)
+	}
+}
+
+func TestTrafficFilterByCategory(t *testing.T) {
+	f := trafficFake()
+	f.St.Present[tablet][grpStreaming] = true
+	f.Data[router.Query{MAC: tablet, Target: appPin, Detail: 1}] = []router.Point{{Uptime: ago(time.Minute), Bytes: 300}}
+	f.Data[router.Query{MAC: tablet, Target: grpSocial, Detail: 1}] = []router.Point{{Uptime: ago(time.Minute), Bytes: 350}}
+	svc := newTrafficService(t, f)
+
+	// applications of one category: YouTube (another category) is not even queried
+	tr, err := svc.Traffic(context.Background(), TrafficQuery{By: ByApp, Group: 2069, Range: "1h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := queried(f); !equalStrings(got, []string{tablet + " application/89"}) {
+		t.Errorf("queries %v", got)
+	}
+	if len(tr.Series) != 1 || tr.Series[0].Key != "application/89" {
+		t.Errorf("series %+v", tr.Series)
+	}
+	// options: every category seen, applications carry their category for the client-side narrowing
+	var groups []string
+	for _, g := range tr.Groups {
+		groups = append(groups, g.ID+" "+g.Name)
+	}
+	if !equalStrings(groups, []string{"2069 Social", "2056 Streaming"}) {
+		t.Errorf("group options %v", groups)
+	}
+	appGroup := map[string]string{}
+	for _, a := range tr.Apps {
+		appGroup[a.ID] = a.Group
+	}
+	if appGroup["89"] != "2069" || appGroup["28"] != "" {
+		t.Errorf("app options' groups %v (YouTube has no catalog group id in this fixture)", appGroup)
+	}
+
+	// breakdown by category: just the chosen one
+	f.Calls = nil
+	tr, err = svc.Traffic(context.Background(), TrafficQuery{By: ByGroup, Group: 2069, Range: "1h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := queried(f); !equalStrings(got, []string{tablet + " group/2069"}) {
+		t.Errorf("queries %v", got)
+	}
+	if tr.Total != 350 {
+		t.Errorf("total %d, want 350", tr.Total)
 	}
 }
 

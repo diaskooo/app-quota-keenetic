@@ -149,42 +149,108 @@ func TestHostsMergesRouterConfigAndSightings(t *testing.T) {
 	}
 }
 
-func TestCatalogSearchCachesAndRanks(t *testing.T) {
+func TestCatalogSearchRanksAndFiltersKind(t *testing.T) {
 	h := newHarness(t, tue.Add(10*time.Hour), testConfig(t, tablet), nil)
 	h.r.catalog = []router.CatalogItem{
 		{Kind: router.KindApplication, ID: 771, Short: "youtube-music", Long: "Youtube Music", Group: "Audio Entertainment"},
-		{Kind: router.KindApplication, ID: 28, Short: "youtube", Long: "YouTube", Group: "Streaming"},
+		{Kind: router.KindApplication, ID: 28, Short: "youtube", Long: "YouTube", Group: "Streaming", GroupID: 2056},
 		{Kind: router.KindApplication, ID: 5, Short: "myyoutubeclone", Long: "Clone"},
 		{Kind: router.KindApplication, ID: 9, Short: "YouTube cache", Long: "Unusable in CLI"},
+		{Kind: router.KindApplication, ID: 31, Short: "netflix", Long: "Netflix", Group: "Streaming", GroupID: 2056},
 		{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"},
 		{Kind: router.KindGroup, ID: 2050, Short: "gaming", Long: "Gaming"},
 	}
-	got, err := h.svc.Catalog(context.Background(), "YouTube", 0)
-	if err != nil {
-		t.Fatal(err)
+	shorts := func(q string, kind router.TargetKind, limit int) []string {
+		t.Helper()
+		got, err := h.svc.Catalog(context.Background(), q, kind, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, it := range got {
+			out = append(out, it.Short)
+		}
+		return out
 	}
-	var shorts []string
-	for _, it := range got {
-		shorts = append(shorts, it.Short)
+	tests := []struct {
+		q     string
+		kind  router.TargetKind
+		limit int
+		want  []string
+	}{
+		{"YouTube", "", 0, []string{"youtube", "youtube-music", "myyoutubeclone"}},
+		{"", "", 1, []string{"gaming"}},                            // no query: categories only
+		{"", router.KindGroup, 0, []string{"gaming", "streaming"}}, // all categories
+		{"stream", router.KindApplication, 0, []string{}},          // the category matches, but only applications asked
+		{"", router.KindApplication, 0, []string{}},                // applications need a query
+		{"net", router.KindApplication, 0, []string{"netflix"}},
+		{"youtube", router.KindGroup, 0, []string{}},
 	}
-	if !slices.Equal(shorts, []string{"youtube", "youtube-music", "myyoutubeclone"}) {
-		t.Errorf("search = %v", shorts)
-	}
-	groups, _ := h.svc.Catalog(context.Background(), "", 1)
-	if len(groups) != 1 || groups[0].Kind != router.KindGroup {
-		t.Errorf("empty query = %+v, want 1 group (limit)", groups)
+	for _, tt := range tests {
+		if got := shorts(tt.q, tt.kind, tt.limit); !slices.Equal(got, tt.want) {
+			t.Errorf("Catalog(%q, %q, %d) = %v, want %v", tt.q, tt.kind, tt.limit, got, tt.want)
+		}
 	}
 	if h.r.catalogCalls != 1 {
 		t.Errorf("router asked %d times, want 1 (cached)", h.r.catalogCalls)
 	}
-	// unused for longer than catalogIdle -> freed by the cycle, loaded again on the next search
-	h.now = h.now.Add(catalogIdle + time.Minute)
-	h.svc.runCycle(context.Background())
-	if _, err := h.svc.Catalog(context.Background(), "gam", 0); err != nil {
-		t.Fatal(err)
+}
+
+func TestCatalogStaysLoadedAndRefreshesDaily(t *testing.T) {
+	h := newHarness(t, tue.Add(10*time.Hour), testConfig(t, tablet), nil)
+	h.r.catalog = []router.CatalogItem{{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"}}
+	ctx := context.Background()
+	search := func() []router.CatalogItem {
+		t.Helper()
+		got, err := h.svc.Catalog(ctx, "", router.KindGroup, 0)
+		if err != nil {
+			t.Fatalf("search: %v", err)
+		}
+		return got
 	}
+
+	h.svc.runCycle(ctx) // the first cycle loads the catalog, before anybody searches
+	if h.r.catalogCalls != 1 || len(search()) != 1 {
+		t.Fatalf("after the first cycle: router asked %d times, want 1", h.r.catalogCalls)
+	}
+	h.now = h.now.Add(2 * time.Hour) // long unused: still in memory, no reload
+	h.svc.runCycle(ctx)
+	search()
+	if h.r.catalogCalls != 1 {
+		t.Errorf("after 2 h idle: router asked %d times, want 1", h.r.catalogCalls)
+	}
+
+	h.now = h.now.Add(catalogTTL) // due for a refresh, but the router fails: the old catalog stays
+	h.r.catalogErr = errors.New("ntce off")
+	h.svc.runCycle(ctx)
+	if h.r.catalogCalls != 2 || len(search()) != 1 {
+		t.Errorf("failed refresh: router asked %d times, want 2 and the old catalog served", h.r.catalogCalls)
+	}
+	h.now = h.now.Add(catalogRetry - time.Minute)
+	h.svc.runCycle(ctx)
 	if h.r.catalogCalls != 2 {
-		t.Errorf("router asked %d times, want 2 (reloaded after idle drop)", h.r.catalogCalls)
+		t.Errorf("retry before %v: router asked %d times, want 2", catalogRetry, h.r.catalogCalls)
+	}
+
+	h.now = h.now.Add(time.Minute)
+	h.r.catalogErr = nil
+	h.r.catalog = append(h.r.catalog, router.CatalogItem{Kind: router.KindGroup, ID: 2050, Short: "gaming", Long: "Gaming"})
+	h.svc.runCycle(ctx)
+	if h.r.catalogCalls != 3 || len(search()) != 2 {
+		t.Errorf("retry: router asked %d times, want 3 and the new catalog served", h.r.catalogCalls)
+	}
+}
+
+func TestCatalogLoadsOnDemandBeforeTheFirstCycle(t *testing.T) {
+	h := newHarness(t, tue.Add(10*time.Hour), testConfig(t, tablet), nil)
+	h.r.catalogErr = errors.New("ntce off")
+	if _, err := h.svc.Catalog(context.Background(), "", "", 0); err == nil {
+		t.Fatal("no catalog and the router fails: want an error")
+	}
+	h.r.catalogErr = nil
+	h.r.catalog = []router.CatalogItem{{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"}}
+	if got, err := h.svc.Catalog(context.Background(), "", "", 0); err != nil || len(got) != 1 {
+		t.Fatalf("second try: %v, %v", got, err)
 	}
 }
 
