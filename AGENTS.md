@@ -21,7 +21,7 @@
   `@fontsource/roboto`, Apache-2.0); логотипы и иконки Keenetic не используем.
 
 ## Структура
-- `cmd/appquota` — точка входа: `serve | mode | uninstall | version` (и `run | dry-run` для init-скриптов 0.1.x);
+- `cmd/appquota` — точка входа: `serve | mode | uninstall | reenable | version` (и `run | dry-run` для init-скриптов 0.1.x);
   под именем `S99appquota` (симлинк в `/opt/etc/init.d`) — init-запись `start | stop | restart | status` и супервизор
   (`initd.go`): в прошивке без Entware нет оболочки, shell-скрипты не запускаются.
 - `internal/router` — доступ к KeeneticOS (RCI `127.0.0.1:79`), интерфейс `Router` + фейк для тестов. Это единственный интерфейс в проекте.

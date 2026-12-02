@@ -174,7 +174,7 @@ func TestIngestCoarseBucketsEstimateMinutes(t *testing.T) {
 }
 
 func TestIngestHostChartCoarseStep(t *testing.T) {
-	// the per-host chart has 1440 s buckets at detail 3 (NTCE: 1350 s): a bucket 1400 s old is still open
+	// 1440 s buckets at detail 3: the newest bucket is taken a step late (1400 s after its stamp it is not yet)
 	host := router.Target{Kind: router.KindHost}
 	mk := func() router.Series {
 		s := router.Series{Query: router.Query{MAC: mac1, Target: host, Detail: 3}}
@@ -182,7 +182,7 @@ func TestIngestHostChartCoarseStep(t *testing.T) {
 		return s
 	}
 	l := NewLedger()
-	l.Ingest(Input{Rule: "all", MAC: mac1, Threshold: thr, Kind: router.KindHost, Detail: 3, Series: []router.Series{mk()},
+	l.Ingest(Input{Rule: "all", MAC: mac1, Threshold: thr, Detail: 3, Series: []router.Series{mk()},
 		UptimeNow: 11400, NowEpoch: boot + 11400})
 	var got int64
 	for _, n := range l.RuleBytes["all"] {
@@ -361,5 +361,51 @@ func TestByteLogSlotsAndPrune(t *testing.T) {
 	}
 	if got := back.UsedBytes("r", 0, 2000); got != 11 {
 		t.Errorf("after JSON: %d", got)
+	}
+}
+
+// After an outage of over an hour the detail gets coarser: the first coarse bucket starts before the watermark and
+// holds minutes already accounted from minute buckets. They must not be counted twice (checked on the router:
+// a point is stamped with the end of its bucket, detail 1 and 3 share the grid).
+func TestIngestCoarserDetailCountsOnlyTheRest(t *testing.T) {
+	l := NewLedger()
+	// watching in (12960, 13860]: 15 active minutes of thr bytes; the service sees the first 10 at detail 1
+	fine := series(mac1, yt, 13560, thr, thr, thr, thr, thr, thr, thr, thr, thr, thr, 0)
+	if got := l.Ingest(in(mac1, 13620, fine)); got != 10 {
+		t.Fatalf("minute buckets: added = %d, want 10", got)
+	}
+	if wm := l.Watermark("youtube", mac1); wm != 13560 {
+		t.Fatalf("watermark = %v, want 13560", wm)
+	}
+
+	// back after 3.3 hours: detail 3, the bucket (12960, 14400] holds all 15 minutes
+	up := 13560.0 + 12000
+	if d := DetailFor(13560, up); d != 3 {
+		t.Fatalf("detail = %d, want 3", d)
+	}
+	coarse := router.Series{Query: router.Query{MAC: mac1, Target: router.Target{Kind: router.KindApplication, ID: yt}, Detail: 3}}
+	for stamp := 14400.0; stamp <= up-1440; stamp += 1440 { // the 1440 s grid of the minute buckets' stamps
+		b := int64(0)
+		if stamp == 14400 {
+			b = 15 * thr
+		}
+		coarse.Points = append([]router.Point{{Uptime: stamp, Bytes: b}}, coarse.Points...) // newest first
+	}
+	in3 := in(mac1, up, coarse)
+	in3.Detail = 3
+	if got := l.Ingest(in3); got != 5 {
+		t.Errorf("coarse bucket: added = %d, want 5 (15 active minutes, 10 already accounted)", got)
+	}
+	if n := l.Used("youtube", 0, minuteAt(up)+1); n != 15 {
+		t.Errorf("used = %d minutes, want 15", n)
+	}
+	// a coarse bucket's minutes are placed back from its end, here within the part after the watermark
+	if n := l.Used("youtube", minuteAt(13560)+1, minuteAt(14400)+1); n != 5 {
+		t.Errorf("minutes after the watermark = %d, want 5", n)
+	}
+	// the rest of the bucket (14 of 24 minutes) takes its share of the bytes, not the whole bucket again
+	want := int64(10*thr) + 15*thr*14/24
+	if got := l.UsedBytes("youtube", 0, minuteAt(up)+1); got != want {
+		t.Errorf("bytes = %d, want %d", got, want)
 	}
 }

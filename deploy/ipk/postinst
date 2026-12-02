@@ -13,6 +13,9 @@ if [ -f "$SAVE" ]; then
 	case "$mode" in run|dry-run) "$BIN" mode "$mode" -if-unset -config "$CONF" >/dev/null ;; esac
 fi
 
+# "Отключить" on the page is undone by a reinstallation (the page says so)
+"$BIN" reenable -state-dir /opt/var/appquota
+
 # Earlier versions suggested a second KeenDNS proxy "appquota-lan" without a password for the home network.
 # The page now always asks for a sign-in; the proxy is removed so that no passwordless entry is left.
 if command -v ndmc >/dev/null 2>&1 && ndmc -c "show running-config" 2>/dev/null | grep -Eq "^[[:space:]]*ip http proxy appquota-lan[[:space:]]*\$"; then

@@ -386,9 +386,14 @@ var (
 	ansiRe      = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
 )
 
-// firstLine is the first line of a CLI answer, for error messages (never the token answer itself).
+// firstLine is the first line of a CLI answer, for error messages. An answer carrying a token value is never
+// quoted: the error goes to the log and the status.
 func firstLine(s string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(ansiRe.ReplaceAllString(s, "")), "\n")
+	s = ansiRe.ReplaceAllString(s, "")
+	if ndmcValueRe.MatchString(s) || strings.Contains(s, "value:") {
+		return "ответ не разобран"
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
 	if line = strings.TrimSpace(line); line == "" {
 		return "пустой ответ"
 	}
@@ -400,7 +405,7 @@ func parseNdmcToken(out string) (Token, error) {
 	s := ansiRe.ReplaceAllString(out, "")
 	id, val := ndmcIDRe.FindStringSubmatch(s), ndmcValueRe.FindStringSubmatch(s)
 	if id == nil || val == nil {
-		// the answer is an error message, not a token: show its first line
+		// the answer is an error message, not a token: show its first line (firstLine keeps a token out)
 		return Token{}, fmt.Errorf("ndmc: %s", firstLine(s))
 	}
 	n, err := strconv.Atoi(id[1])

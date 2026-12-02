@@ -98,6 +98,39 @@ func stateAnswers(t *testing.T) func(map[string]any) json.RawMessage {
 	}
 }
 
+func TestParseZone(t *testing.T) {
+	tests := []struct {
+		name, raw string
+		wantNil   bool
+		wantOff   int
+	}{
+		{"zone database", `{"show":{"clock":{"date":{"tz":[{"locality":"Asia/Almaty","stdoffset":18000}]}}}}`, false, 5 * 3600},
+		{"unknown locality: standard offset", `{"show":{"clock":{"date":{"tz":[{"locality":"Nowhere","stdoffset":-7200}]}}}}`, false, -2 * 3600},
+		// no zone in the answer: unknown, not UTC (the service keeps the zone it has)
+		{"no zone", `{"show":{"clock":{"date":{}}}}`, true, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			loc, err := parseZone(json.RawMessage(tt.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantNil {
+				if loc != nil {
+					t.Errorf("zone = %v, want nil", loc)
+				}
+				return
+			}
+			if loc == nil {
+				t.Fatal("zone = nil")
+			}
+			if _, off := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC).In(loc).Zone(); off != tt.wantOff {
+				t.Errorf("offset = %d, want %d", off, tt.wantOff)
+			}
+		})
+	}
+}
+
 func TestRCIState(t *testing.T) {
 	srv := fixtureServer(t, stateAnswers(t))
 	st, err := NewRCI(srv.URL).State(context.Background())
@@ -265,10 +298,10 @@ func TestRCIHostSeries(t *testing.T) {
 	if p := got[0].Points[0]; p.Uptime != 74313 || p.Bytes != 86392 {
 		t.Errorf("detail 1 first point = %+v", p)
 	}
-	if got[0].Points[0].Uptime-got[0].Points[1].Uptime != StepSeconds(KindHost, 1) {
+	if got[0].Points[0].Uptime-got[0].Points[1].Uptime != StepSeconds(1) {
 		t.Errorf("detail 1 step = %v", got[0].Points[0].Uptime-got[0].Points[1].Uptime)
 	}
-	if s := got[1]; s.Err != nil || len(s.Points) != 64 || s.Points[0].Uptime-s.Points[1].Uptime != StepSeconds(KindHost, 3) {
+	if s := got[1]; s.Err != nil || len(s.Points) != 64 || s.Points[0].Uptime-s.Points[1].Uptime != StepSeconds(3) {
 		t.Errorf("detail 3: err=%v points=%d", s.Err, len(s.Points))
 	}
 	// an unregistered host has no chart of its own: Missing, not an error
@@ -280,18 +313,22 @@ func TestRCIHostSeries(t *testing.T) {
 	}
 }
 
-func TestStepSeconds(t *testing.T) {
-	tests := []struct {
-		kind   TargetKind
-		detail int
-		want   float64
-	}{
-		{KindApplication, 0, 3}, {KindApplication, 1, 60}, {KindGroup, 2, 180}, {KindApplication, 3, 1350},
-		{KindHost, 1, 60}, {KindHost, 2, 180}, {KindHost, 3, 1440},
-	}
-	for _, tt := range tests {
-		if got := StepSeconds(tt.kind, tt.detail); got != tt.want {
-			t.Errorf("StepSeconds(%s, %d) = %v, want %v", tt.kind, tt.detail, got, tt.want)
+// The bucket widths are those of the real answers: NTCE rrd of an application at every detail.
+func TestStepSecondsMatchesFixtures(t *testing.T) {
+	q := Query{MAC: "02:00:00:00:0a:01", Target: Target{Kind: KindApplication, ID: 28}}
+	for d, want := range []float64{3, 60, 180, 1440} {
+		if got := StepSeconds(d); got != want {
+			t.Errorf("StepSeconds(%d) = %v, want %v", d, got, want)
+		}
+		q.Detail = d
+		s := parseSeries(q, loadAnswers(t, fmt.Sprintf("rci_show_ntce_rrd_detail%d.json", d))[0])
+		if s.Err != nil || len(s.Points) < 2 {
+			t.Fatalf("detail %d fixture: %+v", d, s)
+		}
+		for i := 1; i < len(s.Points); i++ {
+			if step := s.Points[i-1].Uptime - s.Points[i].Uptime; step != want {
+				t.Fatalf("detail %d fixture: step %v between points %d and %d, want %v", d, step, i-1, i, want)
+			}
 		}
 	}
 }

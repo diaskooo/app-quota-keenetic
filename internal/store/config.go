@@ -196,7 +196,17 @@ func (c *Config) ApplyDefaults() {
 	if c.LANListen == "" {
 		c.LANListen = LANAuto
 	}
+	// a hand-edited file may leave the lists out: the API serves [] (as docs/config.md says), not null
+	if c.Groups == nil {
+		c.Groups = []Group{}
+	}
+	if c.Rules == nil {
+		c.Rules = []Rule{}
+	}
 	for gi := range c.Groups {
+		if c.Groups[gi].Hosts == nil {
+			c.Groups[gi].Hosts = []string{}
+		}
 		for hi, h := range c.Groups[gi].Hosts {
 			c.Groups[gi].Hosts[hi] = strings.ToLower(strings.TrimSpace(h))
 		}

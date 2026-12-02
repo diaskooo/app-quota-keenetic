@@ -50,6 +50,9 @@ mv "$BIN.new" "$BIN" || fail "не удалось заменить $BIN"
 if [ -n "$mode" ]; then
 	"$BIN" mode "$mode" -if-unset -config "$CONF" >/dev/null || fail "не удалось перенести режим $mode в $CONF"
 fi
+# "Отключить" on the page is undone by a reinstallation (the page says so); a broken state is not an obstacle:
+# the service sets it aside on start
+"$BIN" reenable -state-dir "$PREFIX/var/appquota" || echo "install: отметка «сервис отключён» не снята" >&2
 ln -sf ../../sbin/appquota "$INIT" || fail "не удалось создать $INIT"
 cp "$SRC/uninstall.sh" "$SHARE/uninstall.sh" || fail "не удалось скопировать uninstall.sh"
 chmod 755 "$SHARE/uninstall.sh" || fail "chmod uninstall.sh"

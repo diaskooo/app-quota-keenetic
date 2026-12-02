@@ -77,6 +77,28 @@ func Plan(fc router.FilterConfig, desired map[string]Want) []string {
 	return cmds
 }
 
+// Blocks reports whether fc blocks everything in w for the host through its managed profile: an enabled deny
+// profile aq_<mac> holding w's applications and groups, assigned to the host.
+func Blocks(fc router.FilterConfig, mac string, w Want) bool {
+	mac = strings.ToLower(mac)
+	name := ProfileName(mac)
+	p := fc.Profiles[name]
+	if p == nil || !p.Enabled || p.Type != "deny" || !fc.HasHostProfile(mac, name) {
+		return false
+	}
+	return holds(p.Applications, w.Apps) && holds(p.Groups, w.Groups)
+}
+
+func holds(have, want []string) bool {
+	h := set(have)
+	for _, x := range want {
+		if !h[x] {
+			return false
+		}
+	}
+	return true
+}
+
 // converge makes the managed profile hold exactly apps/groups and assigns it to the host.
 func converge(fc router.FilterConfig, mac, name string, apps, groups map[string]bool) []string {
 	var cmds []string

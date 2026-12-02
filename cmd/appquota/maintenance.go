@@ -133,18 +133,30 @@ func supervise(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	s := &supervisor{
-		start: func() (child, error) {
-			cmd := exec.Command(bin, childArgs...)
-			if err := cmd.Start(); err != nil {
-				return nil, err
-			}
-			return execChild{cmd}, nil
-		},
+		start: func() (child, error) { return startChild(bin, childArgs, *f.logPath) },
 		now:   time.Now,
 		after: time.After,
 		log:   appendLog(*f.logPath),
 	}
 	return s.run(ctx)
+}
+
+// startChild starts the service process. What the Go runtime prints on a panic or a fatal error (out of memory)
+// goes to stderr only: it is appended to the log, or the log would show just "exited rc=2". After a rotation it
+// lands in the .1 file.
+func startChild(bin string, args []string, logPath string) (child, error) {
+	cmd := exec.Command(bin, args...)
+	cmd.Stderr = os.Stderr
+	if logPath != "" {
+		if lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+			defer lf.Close() // the child has its own descriptor once started
+			cmd.Stderr = lf
+		}
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return execChild{cmd}, nil
 }
 
 type execChild struct{ cmd *exec.Cmd }
@@ -217,6 +229,34 @@ func setMode(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout, want)
+	return 0
+}
+
+// reenable clears the mark "switched off" that uninstall (also "Отключить" on the page) leaves in the state: a
+// switched-off service never blocks again. install.sh and the package's postinst run it with the service
+// stopped, so a reinstallation enforces again.
+func reenable(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("reenable", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDir := fs.String("state-dir", "/opt/var/appquota", "directory for state.json")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "usage: appquota reenable [-state-dir dir]")
+		return 2
+	}
+	path := filepath.Join(*stateDir, "state.json")
+	st, err := store.LoadState(path)
+	if err == nil && !st.Uninstalled {
+		return 0
+	}
+	if err == nil {
+		st.Uninstalled = false
+		err = store.SaveState(path, st)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "appquota: состояние: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "appquota: сервис был отключён в веб-интерфейсе — после переустановки он снова включён")
 	return 0
 }
 

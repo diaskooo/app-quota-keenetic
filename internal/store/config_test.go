@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +43,29 @@ func TestParseConfigValidAppliesDefaults(t *testing.T) {
 	c.Rules[0].ThresholdBytes = 4096
 	if got := c.Threshold(c.Rules[0]); got != 4096 {
 		t.Errorf("Threshold = %d, want rule override 4096", got)
+	}
+}
+
+// A hand-edited config may leave the lists out; the page reads them as arrays.
+func TestParseConfigMissingListsAreEmpty(t *testing.T) {
+	for _, raw := range []string{
+		`{"version": 1, "enabled": true}`,
+		`{"version": 1, "enabled": true, "groups": null, "rules": null}`,
+		`{"version": 1, "enabled": true, "groups": [{"id": "kids", "name": "Дети"}]}`,
+	} {
+		c, err := ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig(%s): %v", raw, err)
+		}
+		out, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, frag := range []string{`"groups":null`, `"rules":null`, `"hosts":null`} {
+			if strings.Contains(string(out), frag) {
+				t.Errorf("ParseConfig(%s) serves %s: %s", raw, frag, out)
+			}
+		}
 	}
 }
 

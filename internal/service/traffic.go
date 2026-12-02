@@ -128,7 +128,7 @@ func (s *Service) Traffic(ctx context.Context, q TrafficQuery) (Traffic, error) 
 	if !rs.Synced {
 		return Traffic{}, errors.New("часы роутера ещё не синхронизированы — время трафика неизвестно")
 	}
-	step := router.StepSeconds(router.KindApplication, detail) // NTCE rrd
+	step := router.StepSeconds(detail) // NTCE rrd
 	stepS := int64(step)
 	end := (now.Unix()/stepS + 1) * stepS // the bin holding "now" is the last one
 	out := Traffic{Range: q.Range, By: q.By, Step: int(stepS), Start: end - trafficBins*stepS, Now: now.Unix(),

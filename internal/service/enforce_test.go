@@ -207,6 +207,30 @@ func TestUninstallRestoresOriginalAndStopsEnrolling(t *testing.T) {
 	}
 }
 
+// A removal the router refused leaves the service enforcing: uninstall.sh and prerm suggest starting it again.
+func TestFailedUninstallKeepsEnforcing(t *testing.T) {
+	h := newHarnessMode(t, ModeRun, tue.Add(9*time.Hour+55*time.Minute), limitConfig(t, 10, tablet),
+		map[string]func(time.Time) bool{tablet: between(tue, [2]string{"10:00", "11:00"})})
+	h.runUntil(t, tue.Add(10*time.Hour+20*time.Minute), 5*time.Minute)
+	if !h.r.blocks(tablet) {
+		t.Fatal("precondition: blocked")
+	}
+	h.r.failExec["no ntce filter profile aq_020000000a01"] = true
+	if err := h.svc.Uninstall(context.Background()); err == nil {
+		t.Fatal("uninstall reported success although the router refused a command")
+	}
+	if h.svc.Status().Uninstalled {
+		t.Error("status shows uninstalled after a failed removal")
+	}
+	// the init script stops the service before uninstall: the next start must block as before
+	delete(h.r.failExec, "no ntce filter profile aq_020000000a01")
+	h.svc = h.newService(t, limitConfig(t, 10, tablet), ModeRun)
+	h.step(t, 5*time.Minute)
+	if !h.r.blocks(tablet) {
+		t.Error("service restarted after a failed removal does not block")
+	}
+}
+
 func assertRestored(t *testing.T, fc router.FilterConfig) {
 	t.Helper()
 	if !slices.Equal(fc.Hosts[tablet], []string{"ntce-profile0"}) {
@@ -319,6 +343,41 @@ func TestFailedExecIsRetriedAndNotRecordedAsBlocked(t *testing.T) {
 	}
 	if usedWhileFailing < 15 {
 		t.Errorf("minutes while the block was not in effect must count: used=%d", usedWhileFailing)
+	}
+}
+
+// A command the router keeps refusing for one rule (its application left the NTCE database) must not stop the
+// accounting of another rule on the same host, nor save the router configuration every cycle.
+func TestFailingRuleDoesNotBreakOthers(t *testing.T) {
+	cfg := limitConfig(t, 30, tablet)
+	cfg.Rules = append(cfg.Rules, store.Rule{ID: "gone", Name: "Gone", Enabled: true, Group: "kids",
+		Targets: []store.Target{{Kind: router.KindApplication, ID: 9999, Short: "goneapp"}},
+		Windows: []store.Window{{Days: []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}, From: "03:00", To: "04:00"}}})
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessMode(t, ModeRun, tue.Add(9*time.Hour+55*time.Minute), cfg,
+		map[string]func(time.Time) bool{tablet: between(tue, [2]string{"10:00", "11:30"})})
+	h.r.failExec["ntce filter profile aq_020000000a01 application goneapp"] = true
+	h.runUntil(t, tue.Add(11*time.Hour), 5*time.Minute)
+
+	if !h.r.blocks(tablet) {
+		t.Fatal("youtube not blocked")
+	}
+	if h.svc.Status().EnforceError == "" {
+		t.Error("the failing command is not reported")
+	}
+	saves := h.r.saves
+	h.runUntil(t, tue.Add(12*time.Hour), 5*time.Minute)
+	// the router keeps reporting traffic while blocked (dropped retries): it must not be counted
+	if used := ruleStatus(t, h.svc.Status(), "youtube").Used; used < 30 || used > 32 {
+		t.Errorf("youtube used = %d, want ~30: minutes while blocked were counted", used)
+	}
+	if h.r.saves != saves {
+		t.Errorf("configuration saved %d times while only the failing command was retried", h.r.saves-saves)
+	}
+	if last := h.r.execs[len(h.r.execs)-1]; !slices.Equal(last, []string{"ntce filter profile aq_020000000a01 application goneapp"}) {
+		t.Errorf("last batch = %q, want only the failing command retried", last)
 	}
 }
 
