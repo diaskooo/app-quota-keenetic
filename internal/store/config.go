@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
@@ -16,15 +17,23 @@ const (
 	DefaultPollIntervalSec = 300
 	DefaultThresholdBytes  = 512 * 1024
 	DefaultListen          = "127.0.0.1:8091"
+	// LANAuto serves the page on the router's home-network address (bridge br0) at DefaultLANPort; LANOff
+	// disables the home-network address. Any other value of lan_listen is an explicit "ip:port".
+	LANAuto        = "auto"
+	LANOff         = "off"
+	DefaultLANPort = 8091
 )
 
 // Config is the user configuration (/opt/etc/appquota/config.json).
 type Config struct {
-	Version         int     `json:"version"`
-	Enabled         bool    `json:"enabled"`
-	PollIntervalSec int     `json:"poll_interval_sec"`
-	ThresholdBytes  int64   `json:"active_threshold_bytes"`
-	Listen          string  `json:"listen"`
+	Version         int    `json:"version"`
+	Enabled         bool   `json:"enabled"`
+	PollIntervalSec int    `json:"poll_interval_sec"`
+	ThresholdBytes  int64  `json:"active_threshold_bytes"`
+	Listen          string `json:"listen"`
+	// LANListen is the second address, on the router's home network, so the page opens at
+	// http://<router IP>:<port> without KeenDNS: LANAuto (default), LANOff or "ip:port".
+	LANListen       string  `json:"lan_listen"`
 	NTCEAutorecover bool    `json:"ntce_autorecover"`
 	Groups          []Group `json:"groups"`
 	Rules           []Rule  `json:"rules"`
@@ -105,6 +114,9 @@ func (c *Config) ApplyDefaults() {
 	if c.Listen == "" {
 		c.Listen = DefaultListen
 	}
+	if c.LANListen == "" {
+		c.LANListen = LANAuto
+	}
 	for gi := range c.Groups {
 		for hi, h := range c.Groups[gi].Hosts {
 			c.Groups[gi].Hosts[hi] = strings.ToLower(strings.TrimSpace(h))
@@ -140,6 +152,11 @@ func (c *Config) Validate() error {
 	}
 	if !strings.HasPrefix(c.Listen, "127.0.0.1:") {
 		add("listen: сервис должен слушать только 127.0.0.1, получено %q", c.Listen)
+	}
+	if c.LANListen != "" && c.LANListen != LANAuto && c.LANListen != LANOff {
+		if err := validateLANListen(c.LANListen); err != nil {
+			add("lan_listen: %v", err)
+		}
 	}
 
 	groups := map[string]bool{}
@@ -237,6 +254,19 @@ func (c *Config) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// validateLANListen accepts "<private IPv4>:<port>": a concrete address of the home network, never 0.0.0.0
+// (that would also listen on the WAN side) and never a public address.
+func validateLANListen(s string) error {
+	ap, err := netip.ParseAddrPort(s)
+	if err != nil || ap.Port() == 0 {
+		return fmt.Errorf("ожидается \"auto\", \"off\" или адрес роутера в домашней сети с портом, например 192.168.1.1:8091, получено %q", s)
+	}
+	if ip := ap.Addr(); !ip.Is4() || !ip.IsPrivate() {
+		return fmt.Errorf("нужен частный IPv4-адрес роутера (10.x, 172.16–31.x, 192.168.x), получено %q", ip)
+	}
+	return nil
 }
 
 // LoadConfig reads, defaults and validates a config file.

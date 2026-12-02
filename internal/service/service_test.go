@@ -41,6 +41,17 @@ type simRouter struct {
 	hosts        []router.Host
 	catalog      []router.CatalogItem
 	catalogCalls int
+	authErr      error
+}
+
+func (r *simRouter) Authenticate(ctx context.Context, login, password string) error {
+	if r.authErr != nil {
+		return r.authErr
+	}
+	if login != "parent" || password != "s3cret" {
+		return router.ErrBadCredentials
+	}
+	return nil
 }
 
 func (r *simRouter) Hosts(ctx context.Context) ([]router.Host, error) { return r.hosts, nil }

@@ -31,9 +31,19 @@ type fakeCtl struct {
 	catLimit  int
 	histDays  int
 	trafficQ  service.TrafficQuery
+	loginErr  error
 }
 
 func (f *fakeCtl) Wake() { f.calls = append(f.calls, "wake") }
+func (f *fakeCtl) Login(ctx context.Context, login, password string) error {
+	if f.loginErr != nil {
+		return f.loginErr
+	}
+	if login != "parent" || password != "s3cret" {
+		return router.ErrBadCredentials
+	}
+	return nil
+}
 func (f *fakeCtl) Config() (*store.Config, string) {
 	return &store.Config{Version: 1, PollIntervalSec: 300}, "rev1"
 }
@@ -69,6 +79,9 @@ func (f *fakeCtl) Traffic(ctx context.Context, q service.TrafficQuery) (service.
 }
 
 func (f *fakeCtl) Status() service.Status { return f.st }
+func (f *fakeCtl) LANAddrs() ([]service.LANAddr, error) {
+	return []service.LANAddr{{IP: "192.168.1.1", Interface: "br0"}}, nil
+}
 func (f *fakeCtl) rule(name, rule string) error {
 	f.calls = append(f.calls, name+":"+rule)
 	if rule != "youtube" {
@@ -99,7 +112,7 @@ func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func healthy() service.Status {
 	return service.Status{
-		Mode: "run", LastPoll: time.Now(), ClockSynced: true,
+		Mode: "run", LastPoll: testNow(), ClockSynced: true,
 		NTCE:  router.NTCEHealth{ServiceEnabled: true},
 		Rules: []service.RuleStatus{{ID: "youtube", Name: "YouTube", Limit: 120, Used: 30, Remaining: 90}},
 	}
@@ -116,7 +129,7 @@ func do(h http.Handler, method, path, body string, csrf bool) *httptest.Response
 }
 
 func TestStatusJSON(t *testing.T) {
-	rec := do(NewHandler(&fakeCtl{st: healthy()}), http.MethodGet, "/api/status", "", false)
+	rec := do(signedIn(t, &fakeCtl{st: healthy()}), http.MethodGet, "/api/status", "", false)
 	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
 		t.Fatalf("code=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
 	}
@@ -141,7 +154,7 @@ func TestHealth(t *testing.T) {
 		{"healthy", func(*service.Status) {}, http.StatusOK},
 		{"ntce off", func(s *service.Status) { s.NTCE.ServiceEnabled = false }, http.StatusServiceUnavailable},
 		{"clock unsynced", func(s *service.Status) { s.ClockSynced = false }, http.StatusServiceUnavailable},
-		{"stale poll", func(s *service.Status) { s.LastPoll = time.Now().Add(-time.Hour) }, http.StatusServiceUnavailable},
+		{"stale poll", func(s *service.Status) { s.LastPoll = testNow().Add(-time.Hour) }, http.StatusServiceUnavailable},
 		{"router error", func(s *service.Status) { s.LastError = "rci: timeout" }, http.StatusServiceUnavailable},
 		{"enforce error", func(s *service.Status) { s.EnforceError = "assign failed" }, http.StatusServiceUnavailable},
 	}
@@ -149,7 +162,7 @@ func TestHealth(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			st := healthy()
 			tt.mutate(&st)
-			if rec := do(NewHandler(&fakeCtl{st: st}), http.MethodGet, "/api/health", "", false); rec.Code != tt.code {
+			if rec := do(signedIn(t, &fakeCtl{st: st}), http.MethodGet, "/api/health", "", false); rec.Code != tt.code {
 				t.Errorf("code = %d, want %d", rec.Code, tt.code)
 			}
 		})
@@ -179,7 +192,7 @@ func TestActions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctl := &fakeCtl{st: healthy()}
-			rec := do(NewHandler(ctl), http.MethodPost, tt.path, tt.body, true)
+			rec := do(signedIn(t, ctl), http.MethodPost, tt.path, tt.body, true)
 			if rec.Code != tt.code {
 				t.Fatalf("code = %d, want %d (%s)", rec.Code, tt.code, rec.Body)
 			}
@@ -192,7 +205,7 @@ func TestActions(t *testing.T) {
 
 func TestActionWithRouterDownIsAccepted(t *testing.T) {
 	ctl := &fakeCtl{st: healthy(), applyErr: errors.New("rci: timeout")}
-	rec := do(NewHandler(ctl), http.MethodPost, "/api/rules/youtube/block", "", true)
+	rec := do(signedIn(t, ctl), http.MethodPost, "/api/rules/youtube/block", "", true)
 	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), "роутер недоступен") {
 		t.Errorf("code=%d body=%s", rec.Code, rec.Body)
 	}
@@ -201,7 +214,7 @@ func TestActionWithRouterDownIsAccepted(t *testing.T) {
 func TestActionsRequireCSRFHeader(t *testing.T) {
 	for _, path := range []string{"/api/rules/youtube/bonus", "/api/rules/youtube/block", "/api/pause", "/api/uninstall"} {
 		ctl := &fakeCtl{st: healthy()}
-		if rec := do(NewHandler(ctl), http.MethodPost, path, `{"minutes":30,"paused":true}`, false); rec.Code != http.StatusForbidden || len(ctl.calls) != 0 {
+		if rec := do(signedIn(t, ctl), http.MethodPost, path, `{"minutes":30,"paused":true}`, false); rec.Code != http.StatusForbidden || len(ctl.calls) != 0 {
 			t.Errorf("%s without header: code=%d calls=%v", path, rec.Code, ctl.calls)
 		}
 	}
@@ -259,7 +272,7 @@ func TestPutConfig(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeCtl{st: healthy(), updateErr: tc.updateErr}
-			rec := do(NewHandler(f), http.MethodPut, "/api/config", tc.body, true)
+			rec := do(signedIn(t, f), http.MethodPut, "/api/config", tc.body, true)
 			if rec.Code != tc.wantCode {
 				t.Fatalf("code = %d, want %d: %s", rec.Code, tc.wantCode, rec.Body)
 			}
@@ -282,7 +295,7 @@ func TestPutConfig(t *testing.T) {
 
 func TestPutConfigRequiresCSRFHeader(t *testing.T) {
 	f := &fakeCtl{st: healthy()}
-	rec := do(NewHandler(f), http.MethodPut, "/api/config", `{"revision":"rev1","config":{"version":1}}`, false)
+	rec := do(signedIn(t, f), http.MethodPut, "/api/config", `{"revision":"rev1","config":{"version":1}}`, false)
 	if rec.Code != http.StatusForbidden || len(f.calls) != 0 {
 		t.Fatalf("code = %d calls = %v, want 403 and no update", rec.Code, f.calls)
 	}
@@ -290,7 +303,7 @@ func TestPutConfigRequiresCSRFHeader(t *testing.T) {
 
 func TestQueryParamsAreClamped(t *testing.T) {
 	f := &fakeCtl{st: healthy()}
-	h := NewHandler(f)
+	h := signedIn(t, f)
 	rec := do(h, http.MethodGet, "/api/catalog?q=you&limit=100000", "", false)
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" || f.catQ != "you" || f.catLimit != 200 {
 		t.Errorf("catalog: code=%d body=%s q=%q limit=%d", rec.Code, rec.Body, f.catQ, f.catLimit)
@@ -306,14 +319,14 @@ func TestQueryParamsAreClamped(t *testing.T) {
 }
 
 func TestHostsAreJSONEscaped(t *testing.T) {
-	rec := do(NewHandler(&fakeCtl{st: healthy()}), http.MethodGet, "/api/hosts", "", false)
+	rec := do(signedIn(t, &fakeCtl{st: healthy()}), http.MethodGet, "/api/hosts", "", false)
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<b>") || !strings.Contains(rec.Body.String(), `"random_mac":true`) {
 		t.Errorf("code=%d body=%s", rec.Code, rec.Body)
 	}
 }
 
 func TestServesUIWithCSP(t *testing.T) {
-	h := NewHandler(&fakeCtl{st: healthy()})
+	h := signedIn(t, &fakeCtl{st: healthy()})
 	for path, want := range map[string]string{"/": "<title>", "/app.js": "X-AQ-Request", "/style.css": "--series"} {
 		rec := do(h, http.MethodGet, path, "", false)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
@@ -336,7 +349,7 @@ func TestServesUIWithCSP(t *testing.T) {
 }
 
 func TestInstallableAsPWA(t *testing.T) {
-	h := NewHandler(&fakeCtl{st: healthy()})
+	h := signedIn(t, &fakeCtl{st: healthy()})
 
 	page := do(h, http.MethodGet, "/", "", false).Body.String()
 	// behind the Keenetic proxy the manifest is fetched only with credentials
@@ -412,7 +425,7 @@ func TestServiceWorkerVersionFollowsUI(t *testing.T) {
 
 func TestTrafficParams(t *testing.T) {
 	f := &fakeCtl{st: healthy()}
-	h := NewHandler(f)
+	h := signedIn(t, f)
 	rec := do(h, http.MethodGet, "/api/traffic", "", false)
 	if rec.Code != http.StatusOK || f.trafficQ != (service.TrafficQuery{By: "app", Range: "3h"}) {
 		t.Errorf("defaults: code=%d query=%+v", rec.Code, f.trafficQ)
@@ -434,5 +447,36 @@ func TestTrafficParams(t *testing.T) {
 		if rec := do(h, http.MethodGet, path, "", false); rec.Code != code {
 			t.Errorf("%s: code %d, want %d (%s)", path, rec.Code, code, rec.Body)
 		}
+	}
+}
+
+func TestRequireHost(t *testing.T) {
+	tests := []struct {
+		addr, host string
+		want       int
+	}{
+		{"192.168.1.1:8091", "192.168.1.1:8091", http.StatusOK},
+		{"192.168.1.1:8091", "192.168.1.1", http.StatusMisdirectedRequest},
+		{"192.168.1.1:80", "192.168.1.1", http.StatusOK},
+		{"192.168.1.1:8091", "evil.example:8091", http.StatusMisdirectedRequest}, // DNS rebinding
+		{"192.168.1.1:8091", "127.0.0.1", http.StatusMisdirectedRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.addr+" "+tt.host, func(t *testing.T) {
+			f := &fakeCtl{}
+			h := RequireHost(signedIn(t, f), tt.addr)
+			req := httptest.NewRequest(http.MethodPost, "/api/pause", strings.NewReader(`{"paused": true}`))
+			req.Host = tt.host
+			req.Header.Set(RequestHeader, "1")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tt.want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.want, rec.Body)
+			}
+			if paused := len(f.calls) > 0; paused != (tt.want == http.StatusOK) {
+				t.Errorf("calls = %v", f.calls)
+			}
+		})
 	}
 }

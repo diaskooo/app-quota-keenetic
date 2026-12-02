@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -41,6 +42,8 @@ type Controller interface {
 	Apply(ctx context.Context) error
 	Uninstall(ctx context.Context) error
 	Wake()
+	// Login checks a Keenetic user's password (router.ErrBadCredentials when it is wrong).
+	Login(ctx context.Context, login, password string) error
 
 	Config() (*store.Config, string)
 	UpdateConfig(raw []byte, ifRevision string) (string, error)
@@ -48,20 +51,32 @@ type Controller interface {
 	Catalog(ctx context.Context, q string, limit int) ([]router.CatalogItem, error)
 	History(days int) (service.History, error)
 	Traffic(ctx context.Context, q service.TrafficQuery) (service.Traffic, error)
+	LANAddrs() ([]service.LANAddr, error)
 }
 
-// NewHandler returns the HTTP API.
-func NewHandler(c Controller) http.Handler {
+// NewHandler returns the HTTP API and the page. Every /api/ path except login and health needs a session.
+func NewHandler(c Controller, now func() time.Time) http.Handler {
+	auth := newSessions(now)
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/login", auth.handleLogin(c))
+	mux.HandleFunc("POST /api/logout", auth.handleLogout)
+	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
+		login, _ := auth.lookup(r)
+		writeJSON(w, http.StatusOK, map[string]string{"login": login})
+	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, c.Status())
 	})
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		st := c.Status()
-		ok := st.LastError == "" && st.EnforceError == "" && st.NTCE.ServiceEnabled && st.ClockSynced && time.Since(st.LastPoll) < 15*time.Minute
+		ok := st.LastError == "" && st.EnforceError == "" && st.NTCE.ServiceEnabled && st.ClockSynced && now().Sub(st.LastPoll) < 15*time.Minute
 		code := http.StatusOK
 		if !ok {
 			code = http.StatusServiceUnavailable
+		}
+		if _, signedIn := auth.lookup(r); !signedIn {
+			writeJSON(w, code, map[string]any{"ok": ok}) // the details are for signed-in users only
+			return
 		}
 		writeJSON(w, code, map[string]any{"ok": ok, "last_poll": st.LastPoll, "last_error": st.LastError,
 			"enforce_error": st.EnforceError, "warnings": st.Warnings})
@@ -204,6 +219,14 @@ func NewHandler(c Controller) http.Handler {
 			writeJSON(w, http.StatusOK, t)
 		}
 	})
+	mux.HandleFunc("GET /api/lan-addrs", func(w http.ResponseWriter, r *http.Request) {
+		addrs, err := c.LANAddrs()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, addrs)
+	})
 	mux.HandleFunc("GET /api/diag", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, diagnostics())
 	})
@@ -233,7 +256,7 @@ func NewHandler(c Controller) http.Handler {
 		}
 		files.ServeHTTP(w, r)
 	})
-	return guard(mux)
+	return guard(auth.require(mux))
 }
 
 // swVersionMark in ui/sw.js is replaced with a hash of the UI files, so every build that changes the page
@@ -300,6 +323,28 @@ type badRequest struct{ msg string }
 
 func (e *badRequest) Error() string   { return e.msg }
 func (e *badRequest) Is(t error) bool { return t == errBadRequest }
+
+// RequireHost serves only requests addressed to addr ("ip:port", or the bare ip when the port is 80). It wraps
+// the handler on the home-network address: that listener has no Keenetic login in front of it, and a site the
+// victim opens could otherwise point its own name at the router's IP (DNS rebinding) and call the API as a
+// same-origin page. Such requests carry the attacker's name in Host and get 421.
+func RequireHost(next http.Handler, addr string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hostMatches(r.Host, addr) {
+			writeError(w, http.StatusMisdirectedRequest, "откройте страницу по адресу http://"+addr)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func hostMatches(host, addr string) bool {
+	if strings.EqualFold(host, addr) {
+		return true
+	}
+	ip, port, err := net.SplitHostPort(addr)
+	return err == nil && port == "80" && strings.EqualFold(host, ip)
+}
 
 // guard applies security headers and CSRF protection.
 func guard(next http.Handler) http.Handler {

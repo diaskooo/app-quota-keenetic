@@ -29,6 +29,9 @@ type Fake struct {
 	Items        []CatalogItem
 	CatalogErr   error
 	CatalogCalls int
+
+	Users   map[string]string // login -> password for Authenticate
+	AuthErr error             // router unreachable during Authenticate
 }
 
 // NewFake returns an empty fake.
@@ -116,6 +119,19 @@ func (f *Fake) Catalog(ctx context.Context) ([]CatalogItem, error) {
 		return nil, f.CatalogErr
 	}
 	return append([]CatalogItem(nil), f.Items...), nil
+}
+
+// Authenticate implements Router.
+func (f *Fake) Authenticate(ctx context.Context, login, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.AuthErr != nil {
+		return f.AuthErr
+	}
+	if p, ok := f.Users[login]; !ok || p != password {
+		return ErrBadCredentials
+	}
+	return nil
 }
 
 // Clone returns a deep copy.

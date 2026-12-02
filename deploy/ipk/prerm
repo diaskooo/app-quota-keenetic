@@ -1,6 +1,6 @@
 #!/bin/sh
 # opkg remove: stop the service, then restore the hosts' NTCE filter profiles (remove the aq_* ones) and
-# the web proxies — the same as uninstall.sh. If the router refuses, the removal is aborted and nothing is
+# the web proxy — the same as uninstall.sh. If the router refuses, the removal is aborted and nothing is
 # deleted: fix the error and run "opkg remove appquota" again.
 INIT=/opt/etc/init.d/S99appquota
 BIN=/opt/sbin/appquota
@@ -16,6 +16,5 @@ if [ -x "$BIN" ]; then
 	fi
 fi
 ndmc -c "no ip http proxy appquota" >/dev/null 2>&1
-ndmc -c "no ip http proxy appquota-lan" >/dev/null 2>&1
 ndmc -c "system configuration save" >/dev/null 2>&1
 exit 0

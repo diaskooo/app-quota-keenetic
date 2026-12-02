@@ -77,6 +77,7 @@ func TestUpdateConfigRejectsInvalidAndStale(t *testing.T) {
 			c.Rules[0].Windows = []store.Window{{Days: []string{"mon"}, From: "25:00", To: "10:00"}}
 		}, rev, "from должно быть HH:MM", true},
 		{"listen", func(c *store.Config) { c.Listen = "127.0.0.1:9999" }, rev, "listen", true},
+		{"lan_listen", func(c *store.Config) { c.LANListen = "192.168.1.1:8091" }, rev, "lan_listen", true},
 		{"stale revision", func(c *store.Config) { c.Rules[0].Name = "Другое" }, "0000", "изменилась", false},
 	}
 	for _, tc := range cases {
@@ -212,5 +213,176 @@ func TestIsRandomMAC(t *testing.T) {
 		if got := IsRandomMAC(mac); got != want {
 			t.Errorf("IsRandomMAC(%s) = %v, want %v", mac, got, want)
 		}
+	}
+}
+
+func TestLoginChecksPasswordOnRouter(t *testing.T) {
+	h := newHarness(t, tue.Add(9*time.Hour), testConfig(t, tablet), nil)
+	if err := h.svc.Login(context.Background(), "parent", "s3cret"); err != nil {
+		t.Errorf("valid login: %v", err)
+	}
+	if err := h.svc.Login(context.Background(), "parent", "wrong"); !errors.Is(err, router.ErrBadCredentials) {
+		t.Errorf("wrong password: err = %v", err)
+	}
+	h.r.authErr = errors.New("connection refused")
+	err := h.svc.Login(context.Background(), "parent", "s3cret")
+	if err == nil || errors.Is(err, router.ErrBadCredentials) || !strings.Contains(err.Error(), "connection refused") {
+		t.Errorf("router down: err = %v", err)
+	}
+}
+
+// lanHarness is a service whose home-network listener is recorded instead of bound.
+type lanHarness struct {
+	*harness
+	binds   []string
+	bindErr error
+}
+
+func newLANHarness(t *testing.T, lanListen string) *lanHarness {
+	return newLANHarnessAddrs(t, lanListen, []LANAddr{{IP: "192.168.1.1", Interface: "br0"}, {IP: "192.168.100.2", Interface: "eth2"}})
+}
+
+func newLANHarnessAddrs(t *testing.T, lanListen string, own []LANAddr) *lanHarness {
+	t.Helper()
+	cfg := testConfig(t, tablet)
+	cfg.LANListen = lanListen
+	h := &lanHarness{harness: newHarness(t, tue.Add(9*time.Hour), cfg, nil)}
+	svc, err := New(Options{
+		Router: h.r, Config: cfg, Paths: h.paths, Now: func() time.Time { return h.now }, Log: h.svc.log, Mode: ModeDryRun,
+		BindLAN: func(addr string) error {
+			if h.bindErr != nil {
+				return h.bindErr
+			}
+			h.binds = append(h.binds, addr)
+			return nil
+		},
+		LANAddrs: func() ([]LANAddr, error) { return own, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.svc = svc
+	return h
+}
+
+func (h *lanHarness) setLAN(t *testing.T, addr string) error {
+	t.Helper()
+	c, rev := h.svc.Config()
+	c.LANListen = addr
+	_, err := h.svc.UpdateConfig(marshal(t, c), rev)
+	return err
+}
+
+func TestUpdateConfigMovesLANAddress(t *testing.T) {
+	h := newLANHarness(t, store.LANOff)
+	if err := h.setLAN(t, "192.168.1.1:8091"); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := h.svc.Config(); c.LANListen != "192.168.1.1:8091" {
+		t.Errorf("config lan_listen = %q", c.LANListen)
+	}
+	saved, err := store.LoadConfig(h.paths.Config)
+	if err != nil || saved.LANListen != "192.168.1.1:8091" {
+		t.Fatalf("file: %v, %+v", err, saved)
+	}
+	if st := h.svc.Status().LAN; st.Addr != "192.168.1.1:8091" || st.Error != "" {
+		t.Errorf("status = %+v", st)
+	}
+	if err := h.setLAN(t, store.LANOff); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.binds, []string{"192.168.1.1:8091", ""}) {
+		t.Errorf("binds = %q", h.binds)
+	}
+	if st := h.svc.Status().LAN; st.Addr != "" {
+		t.Errorf("status after off = %+v", st)
+	}
+}
+
+func TestUpdateConfigRejectsUnservableLANAddress(t *testing.T) {
+	tests := []struct {
+		name, addr string
+		bindErr    error
+		want       string
+	}{
+		{"not the router's address", "192.168.1.50:8091", nil, "не адрес роутера"},
+		{"port taken", "192.168.1.1:8091", errors.New("address already in use"), "already in use"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newLANHarness(t, store.LANOff)
+			h.bindErr = tt.bindErr
+			err := h.setLAN(t, tt.addr)
+			var ce *ConfigError
+			if !errors.As(err, &ce) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want ConfigError with %q", err, tt.want)
+			}
+			if _, err := os.Stat(h.paths.Config); !os.IsNotExist(err) {
+				t.Error("config file written although the address cannot be served")
+			}
+			if c, _ := h.svc.Config(); c.LANListen != store.LANOff || len(h.binds) != 0 {
+				t.Errorf("lan_listen = %q, binds = %q", c.LANListen, h.binds)
+			}
+		})
+	}
+}
+
+func TestLANAddressFailedAtStartIsRetriedOnSave(t *testing.T) {
+	h := newLANHarness(t, "192.168.1.1:8091")
+	h.bindErr = errors.New("cannot assign requested address")
+	h.svc.StartLAN()
+	if st := h.svc.Status().LAN; st.Addr != "" || !strings.Contains(st.Error, "cannot assign") {
+		t.Fatalf("status = %+v", st)
+	}
+	// an unrelated change is saved even though the address still fails
+	c, rev := h.svc.Config()
+	c.Rules[0].Name = "Видео"
+	if _, err := h.svc.UpdateConfig(marshal(t, c), rev); err != nil {
+		t.Fatalf("save with a failing address: %v", err)
+	}
+	h.bindErr = nil
+	c, rev = h.svc.Config()
+	c.Rules[0].Name = "Видео 2"
+	if _, err := h.svc.UpdateConfig(marshal(t, c), rev); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.svc.Status().LAN; st.Addr != "192.168.1.1:8091" || st.Error != "" {
+		t.Errorf("status after retry = %+v", st)
+	}
+}
+
+func TestLANAutoServesHomeBridge(t *testing.T) {
+	h := newLANHarness(t, "") // unset in the file = auto
+	h.svc.StartLAN()
+	if st := h.svc.Status().LAN; st.Addr != "192.168.1.1:8091" || st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	// "auto" written explicitly is the same setting: nothing is rebound
+	if err := h.setLAN(t, store.LANAuto); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.binds, []string{"192.168.1.1:8091"}) {
+		t.Errorf("binds = %q", h.binds)
+	}
+	// from an explicit address back to auto
+	if err := h.setLAN(t, "192.168.1.1:9000"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.setLAN(t, store.LANAuto); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.binds, []string{"192.168.1.1:8091", "192.168.1.1:9000", "192.168.1.1:8091"}) {
+		t.Errorf("binds = %q", h.binds)
+	}
+}
+
+func TestLANAutoWithoutHomeBridge(t *testing.T) {
+	h := newLANHarnessAddrs(t, store.LANAuto, []LANAddr{{IP: "192.168.100.2", Interface: "eth2"}})
+	h.svc.StartLAN()
+	if st := h.svc.Status().LAN; st.Addr != "" || !strings.Contains(st.Error, "br0") {
+		t.Errorf("status = %+v", st)
+	}
+	if len(h.binds) != 0 {
+		t.Errorf("binds = %q: the WAN address must never be chosen automatically", h.binds)
 	}
 }

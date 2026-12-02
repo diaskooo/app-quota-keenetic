@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,7 +67,8 @@ func (s *Service) Config() (*store.Config, string) {
 }
 
 // UpdateConfig validates raw, writes it to the config file and makes it active. ifRevision must be the revision
-// the client edited (empty = no check). "listen" can only be changed in the file (the server is already bound).
+// the client edited (empty = no check). "listen" can only be changed in the file (the server is already bound);
+// a new "lan_listen" is bound first, and the change is rejected when the address cannot be served.
 func (s *Service) UpdateConfig(raw []byte, ifRevision string) (string, error) {
 	c, err := store.ParseConfig(raw)
 	if err != nil {
@@ -82,8 +85,23 @@ func (s *Service) UpdateConfig(raw []byte, ifRevision string) (string, error) {
 	if s.paths.Config == "" {
 		return "", errors.New("путь к файлу конфигурации не задан")
 	}
+	lanChanged := lanValue(c.LANListen) != lanValue(s.cfg.LANListen)
+	if lanChanged {
+		if s.bindLAN == nil {
+			return "", &ConfigError{fmt.Errorf("lan_listen: меняется только в файле конфигурации (сейчас %q)", s.cfg.LANListen)}
+		}
+		if err := s.serveLANLocked(c.LANListen); err != nil {
+			return "", &ConfigError{fmt.Errorf("lan_listen: %w", err)}
+		}
+	}
 	if err := store.SaveConfig(s.paths.Config, c); err != nil {
+		if lanChanged {
+			s.serveLANLocked(s.cfg.LANListen) // back to what the file still says
+		}
 		return "", fmt.Errorf("сохранение конфигурации: %w", err)
+	}
+	if !lanChanged && c.LANListen != store.LANOff && s.status.LAN.Error != "" && s.bindLAN != nil {
+		s.retryLANLocked(c.LANListen) // the address failed earlier (e.g. at boot): try again, never block the save
 	}
 	s.cfg = c
 	s.log.Printf("конфигурация обновлена через веб-интерфейс: %d групп, %d правил", len(c.Groups), len(c.Rules))
@@ -91,6 +109,112 @@ func (s *Service) UpdateConfig(raw []byte, ifRevision string) (string, error) {
 	s.updateStatusLocked(s.now())
 	rev, _ := revision(c)
 	return rev, nil
+}
+
+// LANAddr is an IPv4 address of the router on a local network: a choice for "lan_listen".
+type LANAddr struct {
+	IP        string `json:"ip"`
+	Interface string `json:"interface"`
+}
+
+// LANAddrs lists the router's addresses the page can be served on.
+func (s *Service) LANAddrs() ([]LANAddr, error) {
+	if s.lanAddrs == nil {
+		return []LANAddr{}, nil
+	}
+	return s.lanAddrs()
+}
+
+// StartLAN serves the page on the configured home-network address. A failure does not stop the service:
+// quotas keep working, the error is shown in the settings.
+func (s *Service) StartLAN() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bindLAN != nil && s.cfg.LANListen != store.LANOff {
+		s.retryLANLocked(s.cfg.LANListen)
+	}
+}
+
+// retryLANLocked serves the configured value, keeping the reason in the status when it fails.
+func (s *Service) retryLANLocked(value string) {
+	if err := s.serveLANLocked(value); err != nil {
+		s.log.Printf("адрес в домашней сети: %v; страница открывается только через KeenDNS", err)
+		s.status.LAN.Error = err.Error()
+	}
+}
+
+// serveLANLocked moves the home-network listener to the configured value (store.LANAuto, store.LANOff or
+// "ip:port"). On failure the previous address keeps being served and the status is left as it was.
+func (s *Service) serveLANLocked(value string) error {
+	addr, err := s.lanTargetLocked(value)
+	if err != nil {
+		return err
+	}
+	if addr != "" && s.lanAddrs != nil {
+		if err := s.ownAddrLocked(addr); err != nil {
+			return err
+		}
+	}
+	if err := s.bindLAN(addr); err != nil {
+		return fmt.Errorf("адрес %s недоступен: %w", addr, err)
+	}
+	if addr != "" {
+		s.log.Printf("страница доступна в домашней сети: http://%s", addr)
+	} else if s.status.LAN.Addr != "" {
+		s.log.Printf("доступ из домашней сети по адресу %s выключен", s.status.LAN.Addr)
+	}
+	s.status.LAN = LANStatus{Addr: addr}
+	return nil
+}
+
+// lanValue treats an unset lan_listen as the default.
+func lanValue(v string) string {
+	if v == "" {
+		return store.LANAuto
+	}
+	return v
+}
+
+// lanTargetLocked resolves a lan_listen value to the address to serve ("" = none). "auto" is the router's
+// address on the home segment (bridge br0), looked up each time, so a changed router IP is followed.
+func (s *Service) lanTargetLocked(value string) (string, error) {
+	switch value {
+	case store.LANOff:
+		return "", nil
+	case store.LANAuto, "":
+		if s.lanAddrs == nil {
+			return "", errors.New("адреса роутера неизвестны")
+		}
+		addrs, err := s.lanAddrs()
+		if err != nil {
+			return "", fmt.Errorf("адреса роутера: %w", err)
+		}
+		for _, a := range addrs {
+			if a.Interface == "br0" {
+				return net.JoinHostPort(a.IP, strconv.Itoa(store.DefaultLANPort)), nil
+			}
+		}
+		return "", errors.New("не найден адрес роутера в домашней сети (интерфейс br0)")
+	}
+	return value, nil
+}
+
+// ownAddrLocked checks that the address belongs to the router, so a typo gives a clear message.
+func (s *Service) ownAddrLocked(addr string) error {
+	ip, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("некорректный адрес %q", addr)
+	}
+	addrs, err := s.lanAddrs()
+	if err != nil {
+		return fmt.Errorf("адреса роутера: %w", err)
+	}
+	for _, a := range addrs {
+		if a.IP == ip {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s — не адрес роутера в локальной сети", ip)
 }
 
 // HostInfo is a device for the UI: what the router knows plus what appquota knows about it.
@@ -278,4 +402,22 @@ func (s *Service) History(days int) (History, error) {
 		h = []store.DayRecord{}
 	}
 	return History{Days: h, Today: today}, nil
+}
+
+// Login checks a Keenetic user's password on the router (router.ErrBadCredentials when it is wrong).
+// The service does not keep passwords; web sessions are issued by the HTTP layer.
+func (s *Service) Login(ctx context.Context, login, password string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := s.r.Authenticate(ctx, login, password)
+	switch {
+	case err == nil:
+		s.log.Printf("вход в веб-интерфейс: %s", login)
+	case errors.Is(err, router.ErrBadCredentials):
+		s.log.Printf("неудачная попытка входа: %q", login)
+	default:
+		s.log.Printf("вход: проверка пароля на роутере: %v", err)
+		return fmt.Errorf("проверка пароля на роутере: %w", err)
+	}
+	return err
 }

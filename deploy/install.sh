@@ -64,5 +64,12 @@ EOF
 	echo "Создан пустой $CONF — группы и правила настраиваются в веб-интерфейсе (пример: $SHARE/config.example.json)"
 fi
 
+# Earlier versions suggested a second KeenDNS proxy "appquota-lan" without a password for the home network.
+# The page now always asks for a sign-in; the proxy is removed so that no passwordless entry is left.
+if command -v ndmc >/dev/null 2>&1 && ndmc -c "show running-config" 2>/dev/null | grep -Eq "^[[:space:]]*ip http proxy appquota-lan[[:space:]]*\$"; then
+	ndmc -c "no ip http proxy appquota-lan" >/dev/null 2>&1 && ndmc -c "system configuration save" >/dev/null 2>&1 &&
+		echo "Удалён прокси appquota-lan (вход без пароля из домашней сети больше не поддерживается)"
+fi
+
 echo "appquota $("$BIN" version), режим $mode"
 "$INIT" start

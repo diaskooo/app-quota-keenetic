@@ -17,8 +17,9 @@ const DefaultEndpoint = "http://127.0.0.1:79/rci/"
 
 // RCI talks to KeeneticOS through its JSON RCI API (batched POST requests).
 type RCI struct {
-	Endpoint string
-	Client   *http.Client
+	Endpoint     string
+	AuthEndpoint string // login endpoint of the router's web interface; empty = DefaultAuthEndpoint
+	Client       *http.Client
 }
 
 // NewRCI returns a client for the given endpoint with a sane timeout.

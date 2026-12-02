@@ -10,10 +10,13 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
 	// The zone database inside the binary (~450 KB): Entware rarely has zoneinfo installed, and without it
@@ -57,6 +60,7 @@ func serve(mode string, args []string, stderr io.Writer) int {
 	cfgPath := fs.String("config", "/opt/etc/appquota/config.json", "config file")
 	stateDir := fs.String("state-dir", "/opt/var/appquota", "directory for state.json and history.json")
 	rci := fs.String("rci", router.DefaultEndpoint, "RCI endpoint")
+	authURL := fs.String("auth", router.DefaultAuthEndpoint, "login endpoint of the router web interface (checks passwords)")
 	logPath := fs.String("log", "", "log file (rotated at 1 MB); empty = stderr")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -81,7 +85,9 @@ func serve(mode string, args []string, stderr io.Writer) int {
 		return 1
 	}
 	rt := router.NewRCI(*rci)
+	rt.AuthEndpoint = *authURL
 	useRouterZone(rt, logger)
+	var lan *web.LANServer // created below, after the handler that needs the service
 	svcMode := mode
 	if mode == "uninstall" {
 		svcMode = service.ModeRun
@@ -94,9 +100,11 @@ func serve(mode string, args []string, stderr io.Writer) int {
 			State:   filepath.Join(*stateDir, "state.json"),
 			History: filepath.Join(*stateDir, "history.json"),
 		},
-		Log:     logger,
-		Version: version,
-		Mode:    svcMode,
+		Log:      logger,
+		Version:  version,
+		Mode:     svcMode,
+		BindLAN:  func(addr string) error { return lan.Bind(addr) },
+		LANAddrs: localAddrs,
 	})
 	if err != nil {
 		logger.Printf("запуск: %v", err)
@@ -123,25 +131,68 @@ func serve(mode string, args []string, stderr io.Writer) int {
 		logger.Printf("порт %s: %v", cfg.Listen, err)
 		return 1
 	}
-	srv := &http.Server{Handler: web.NewHandler(svc), ReadHeaderTimeout: 10 * time.Second}
+	handler := web.NewHandler(svc, time.Now)
+	// loopback is reached only through the KeenDNS proxy, which the browser talks to over HTTPS
+	srv := &http.Server{Handler: web.SecureCookies(handler), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Printf("http: %v", err)
 			stop()
 		}
 	}()
+	// the home-network address (lan_listen) is optional and can be changed from the page while running
+	lan = web.NewLANServer(handler, logger.Printf)
+	svc.StartLAN()
 	logger.Printf("appquota %s запущен: режим %s, опрос каждые %d с, http %s", version, mode, cfg.PollIntervalSec, cfg.Listen)
 
 	runErr := svc.Run(ctx) // returns after ctx is done, having saved state
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	srv.Shutdown(shutCtx)
+	lan.Shutdown(shutCtx)
 	if runErr != nil {
 		logger.Printf("сохранение состояния при остановке: %v", runErr)
 		return 1
 	}
 	logger.Printf("остановлен")
 	return 0
+}
+
+// localAddrs lists the router's private IPv4 addresses (home and guest segments are bridges: br0, br1, ...),
+// bridges first: these are the choices for the home-network address of the page.
+func localAddrs() ([]service.LANAddr, error) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("сетевые интерфейсы: %w", err)
+	}
+	var out []service.LANAddr
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(ipn.IP)
+			if ip = ip.Unmap(); ok && ip.Is4() && ip.IsPrivate() {
+				out = append(out, service.LANAddr{IP: ip.String(), Interface: ifc.Name})
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		bi, bj := strings.HasPrefix(out[i].Interface, "br"), strings.HasPrefix(out[j].Interface, "br")
+		if bi != bj {
+			return bi
+		}
+		return out[i].Interface < out[j].Interface
+	})
+	return out, nil
 }
 
 // useRouterZone makes log timestamps use the router's local time zone (the Entware process has no TZ).

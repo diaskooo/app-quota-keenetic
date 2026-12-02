@@ -93,7 +93,7 @@ a { color: var(--primary); }
   background: var(--background); box-shadow: var(--shadow-1); clip-path: inset(0 0 -24px 0);
 }
 .appbar h1 { margin: 0; flex: 1; min-width: 0; font-size: 20px; line-height: 24px; font-weight: 700; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.appbar .brand { color: var(--primary); letter-spacing: .04em; }
+.appbar .brand { color: var(--primary); letter-spacing: .04em; text-transform: none; }
 .appbar .model { color: var(--text); font-weight: 400; }
 .health:empty { display: none; }
 
@@ -217,6 +217,7 @@ input[type=time] { width: auto; }
 .card > .muted + .row { margin-top: 12px; }
 
 /* toggle: 34×14 bar, 20px thumb overhanging it */
+.lan-state { margin: 16px 0; overflow-wrap: anywhere; }
 .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .switch input { appearance: none; -webkit-appearance: none; position: relative; flex: none; width: 34px; height: 20px; margin: 0; cursor: pointer; background: none; }
 .switch input::before { content: ""; position: absolute; left: 0; right: 0; top: 3px; height: 14px; border-radius: 10px; background: var(--toggle-off); }
@@ -326,4 +327,55 @@ table.pairs .cellname .sq { transform: translateY(1px); }
 @media (max-width: 360px) {
   nav#tabs span { font-size: 9px; }
   .appbar h1 .model { display: none; }
+}
+
+/* ---------- sign-in, as the panel's login page: form on the left, accent panel on the right ---------- */
+body.signin .appbar, body.signin nav#tabs, body.signin main, body.signin #toast { display: none; }
+.login { position: fixed; inset: 0; z-index: 30; display: flex; background: var(--page); overflow-y: auto; }
+.login[hidden] { display: none; }
+.login-side { flex: 1 1 50%; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+.login-brand {
+  flex: 1 1 50%; display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: var(--primary); color: #fff;
+}
+.login-brand span { font-size: 36px; line-height: 44px; font-weight: 300; letter-spacing: .08em; text-align: center; }
+.login-card {
+  width: 100%; max-width: 380px; padding: 40px; border: 1px solid var(--stroke); border-radius: 4px;
+  background: var(--background); display: flex; flex-direction: column; gap: 16px;
+}
+.login-card h1 { margin: 0 0 8px; font-size: 26px; line-height: 34px; font-weight: 700; text-align: center; color: var(--text); }
+.login-hint { margin: 0; text-align: center; }
+.login-card .err { margin: 0; text-align: center; }
+.login-card .err:empty { display: none; }
+button.btn.block { width: 100%; }
+/* outlined field with the label sitting on the border, as in the panel */
+.ofield { position: relative; }
+.ofield input {
+  width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--stroke); border-radius: 4px;
+  background: var(--background); color: var(--text); font: inherit; font-size: 14px;
+}
+.ofield input:hover { border-color: var(--text-gray); }
+.ofield input:focus { border-color: var(--primary); outline: none; }
+#login-pass { padding-right: 44px; }
+.ofield label {
+  position: absolute; left: 9px; top: 9px; padding: 0 4px; pointer-events: none;
+  color: var(--help-text); font-size: 14px; line-height: 22px; background: var(--background);
+  transition: top .1s, font-size .1s;
+}
+.ofield input:focus + label, .ofield input:not(:placeholder-shown) + label { top: -8px; font-size: 11px; line-height: 14px; color: var(--text-gray); }
+.ofield .eye {
+  position: absolute; right: 4px; top: 4px; width: 32px; height: 32px; padding: 4px; border: 0; border-radius: 4px;
+  background: none; color: var(--help-text); cursor: pointer;
+}
+.ofield .eye:hover { color: var(--text); }
+.ofield .eye svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.ofield .eye[aria-pressed="true"] .slash { display: none; }
+@media (max-width: 799px) {
+  .login-brand { display: none; }
+  .login-side { flex-basis: 100%; }
+}
+@media (max-width: 599px) {
+  .login-card { padding: 32px 16px; border: 0; background: transparent; }
+  .login-card .ofield label { background: var(--page); }
+  .ofield input { font-size: 16px; }
 }

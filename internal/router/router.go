@@ -83,4 +83,6 @@ type Router interface {
 	Hosts(ctx context.Context) ([]Host, error)
 	// Catalog lists NTCE applications and groups (large; callers cache it).
 	Catalog(ctx context.Context) ([]CatalogItem, error)
+	// Authenticate checks the login and password of a Keenetic user; ErrBadCredentials when they are wrong.
+	Authenticate(ctx context.Context, login, password string) error
 }

@@ -4,6 +4,7 @@
 const S = {
   tab: 'today', status: null, cfg: null, rev: '', hosts: null, hostByMac: {},
   draft: null, draftErr: '', history: null, histRule: '', histDays: 30, diag: null, busy: false,
+  login: '', started: false,
 };
 const DAYS = [['mon', 'Пн'], ['tue', 'Вт'], ['wed', 'Ср'], ['thu', 'Чт'], ['fri', 'Пт'], ['sat', 'Сб'], ['sun', 'Вс']];
 const REASON = { limit: 'Лимит исчерпан', window: 'Вне разрешённого времени', manual: 'Заблокировано вручную' };
@@ -45,6 +46,7 @@ async function api(method, path, body) {
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
+  if (res.status === 401 && path !== '/api/login') showLogin('Сеанс завершён — войдите снова');
   if (!res.ok) throw new ApiError((data && data.error) || `Ошибка ${res.status}`, res.status);
   return data;
 }
@@ -138,7 +140,10 @@ function setTab(tab) {
   render();
   if (tab === 'history') loadHistory();
   if (tab === 'traffic') loadTraffic();
-  if (tab === 'settings') api('GET', '/api/diag').then(d => { S.diag = d; if (S.tab === 'settings') render(); }).catch(() => {});
+  if (tab === 'settings') {
+    api('GET', '/api/diag').then(d => { S.diag = d; if (S.tab === 'settings') render(); }).catch(() => {});
+    api('GET', '/api/lan-addrs').then(a => { S.lanAddrs = a; if (S.tab === 'settings') render(); }).catch(() => {});
+  }
   if (tab === 'groups' || tab === 'today' || tab === 'history') loadHosts().then(render);
 }
 
@@ -752,6 +757,59 @@ function trafficChart(d) {
   return wrap;
 }
 
+// ---------- Settings: home-network address (config "lan_listen") ----------
+function splitAddr(a) { const i = a.lastIndexOf(':'); return [a.slice(0, i), a.slice(i + 1)]; }
+
+function lanCard() {
+  const c = S.cfg, lan = (S.status && S.status.lan) || {}, addrs = S.lanAddrs || [];
+  const cur = c.lan_listen || 'auto';
+  const explicit = cur !== 'auto' && cur !== 'off';
+  const [curIP, curPort] = explicit ? splitAddr(cur) : ['auto', '8091'];
+  const home = addrs.find(a => a.interface === 'br0');
+  const d = { on: cur !== 'off', ip: curIP, port: curPort };
+  const err = h('div', { class: 'err' });
+
+  let state;
+  if (cur === 'off') state = h('div', { class: 'muted' }, 'Выключено: страница открывается только по адресу KeenDNS.');
+  else if (lan.addr && !lan.error) state = h('div', { class: 'row' }, h('span', { class: 'chip status good' }, 'работает'), h('a', { href: `http://${lan.addr}/` }, `http://${lan.addr}`));
+  else state = h('div', { class: 'row' }, h('span', { class: 'chip status bad' }, 'не работает'), h('span', { class: 'muted' }, lan.error || 'адрес не занят'));
+
+  const port = h('input', { type: 'number', min: 1, max: 65535, value: d.ip === 'auto' ? 8091 : d.port, disabled: d.ip === 'auto', oninput: e => { d.port = e.target.value.trim(); } });
+  const autoLabel = `Автоматически${home ? ` — ${home.ip} (br0, домашняя сеть)` : ' (br0, домашняя сеть)'}`;
+  const choices = [{ value: 'auto', label: autoLabel }, ...addrs.map(a => ({ value: a.ip, label: `${a.ip} (${a.interface})` }))];
+  if (explicit && !addrs.some(a => a.ip === curIP)) choices.push({ value: curIP, label: `${curIP} (?)` });
+  const ipField = h('select', {
+    onchange: e => {
+      d.ip = e.target.value;
+      port.disabled = d.ip === 'auto';
+      if (d.ip === 'auto') { port.value = 8091; } else { port.value = d.port; }
+    },
+  }, choices.map(o => h('option', { value: o.value, selected: o.value === d.ip ? 'selected' : null }, o.label)));
+
+  const save = async () => {
+    const next = !d.on ? 'off' : d.ip === 'auto' ? 'auto' : `${d.ip}:${d.port}`;
+    if (d.on && d.ip !== 'auto' && (!/^\d+$/.test(d.port) || +d.port < 1 || +d.port > 65535)) { err.textContent = 'Укажите порт от 1 до 65535'; return; }
+    if (next === cur && !lan.error) { err.textContent = ''; toast('Без изменений'); return; }
+    const here = lan.addr && location.host === lan.addr;
+    if (here && next !== cur && !confirm(`Страница открыта по адресу ${lan.addr}. После сохранения он может перестать работать. Продолжить?`)) return;
+    err.textContent = await saveConfig(cc => { cc.lan_listen = next; }, next === 'off' ? 'Доступ по IP выключен' : 'Доступ из домашней сети сохранён');
+    const target = next === 'off' ? '' : next === 'auto' ? (home ? `${home.ip}:8091` : '') : next;
+    if (!err.textContent && here && target && target !== lan.addr) location.href = `http://${target}/#settings`;
+  };
+
+  return h('div', { class: 'card' },
+    h('div', { class: 'title' }, 'Доступ из домашней сети'),
+    h('div', { class: 'muted' }, 'Страница по IP роутера, без KeenDNS: http://<адрес>:<порт>. Вход — та же форма. Соединение без шифрования, установка как приложения по такому адресу недоступна.'),
+    h('div', { class: 'lan-state' }, state),
+    h('div', { class: 'row' }, h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: d.on, onchange: e => { d.on = e.target.checked; } }), 'Открывать по IP роутера')),
+    h('label', { class: 'field' }, 'Адрес роутера'),
+    ipField,
+    h('label', { class: 'field' }, 'Порт'),
+    port,
+    err,
+    h('div', { class: 'actions' }, h('button', { class: 'btn primary', onclick: save }, 'Сохранить')));
+}
+
 // ---------- Settings ----------
 function viewSettings() {
   const st = S.status, c = S.cfg, dg = S.diag || {};
@@ -781,6 +839,7 @@ function viewSettings() {
           err.textContent = e2;
         },
       }, 'Сохранить'))),
+    lanCard(),
     h('div', { class: 'card' },
       h('div', { class: 'title' }, 'Диагностика'),
       kv([
@@ -793,6 +852,10 @@ function viewSettings() {
       ]),
       (st.pending_commands || []).length ? [h('div', { class: 'field' }, 'Команды, которые выполнились бы в режиме run:'), h('pre', { class: 'muted' }, st.pending_commands.join('\n'))] : null),
     h('div', { class: 'card' },
+      h('div', { class: 'row between' },
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, 'Сеанс'), h('div', { class: 'muted' }, S.login ? `Вы вошли как ${S.login}.` : 'Вход выполнен.')),
+        h('button', { class: 'btn', onclick: logout }, 'Выйти'))),
+    h('div', { class: 'card' },
       h('div', { class: 'title' }, 'Отключение'),
       h('div', { class: 'muted' }, 'Снимает все блокировки и удаляет профили appquota с роутера. Собственные профили фильтра не меняются. Сервис перестанет блокировать до переустановки.'),
       h('div', { class: 'actions' }, h('button', {
@@ -803,35 +866,91 @@ function viewSettings() {
   ];
 }
 
+// ---------- sign-in ----------
+function signedOut() { return document.body.classList.contains('signin'); }
+
+function showLogin(msg) {
+  if (signedOut()) return;
+  document.body.classList.add('signin');
+  document.getElementById('login').hidden = false;
+  document.getElementById('login-err').textContent = S.started && msg ? msg : '';
+  const pass = document.getElementById('login-pass');
+  pass.value = '';
+  const user = document.getElementById('login-user');
+  (user.value ? pass : user).focus();
+}
+
+function hideLogin() {
+  document.body.classList.remove('signin');
+  document.getElementById('login').hidden = true;
+  document.getElementById('login-pass').value = '';
+}
+
+document.getElementById('login-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const user = document.getElementById('login-user'), pass = document.getElementById('login-pass');
+  const err = document.getElementById('login-err'), btn = document.getElementById('login-submit');
+  if (!user.value.trim() || !pass.value) { err.textContent = 'Введите имя пользователя и пароль'; (user.value.trim() ? pass : user).focus(); return; }
+  btn.disabled = true;
+  err.textContent = '';
+  try {
+    const r = await api('POST', '/api/login', { login: user.value.trim(), password: pass.value });
+    S.login = r.login;
+    hideLogin();
+    start();
+  } catch (x) {
+    err.textContent = x.message;
+    pass.select();
+  } finally { btn.disabled = false; }
+});
+
+document.getElementById('login-eye').addEventListener('click', e => {
+  const b = e.currentTarget, pass = document.getElementById('login-pass'), show = pass.type === 'password';
+  pass.type = show ? 'text' : 'password';
+  b.setAttribute('aria-pressed', String(show));
+  b.setAttribute('aria-label', show ? 'Скрыть пароль' : 'Показать пароль');
+  pass.focus();
+});
+
+async function logout() {
+  try { await api('POST', '/api/logout', {}); } catch (e) { /* the session is gone either way */ }
+  S.login = '';
+  showLogin();
+}
+
 // ---------- start ----------
 document.getElementById('tabs').addEventListener('click', e => { const t = e.target.closest('button'); if (t) setTab(t.dataset.tab); });
 window.addEventListener('hashchange', () => { const t = location.hash.slice(1); if (t && t !== S.tab) setTab(t); });
 
 async function start() {
   try {
-    await Promise.all([loadStatus(), loadConfig()]);
+    const [, , sess] = await Promise.all([loadStatus(), loadConfig(), api('GET', '/api/session')]);
+    S.login = sess.login;
   } catch (e) {
+    if (e.status === 401) return; // the sign-in form is shown; start() runs again after login
     document.getElementById('view').replaceChildren(h('div', { class: 'banner bad' }, 'Сервис не отвечает: ' + e.message));
     setTimeout(start, 10000);
     return;
   }
   const t = location.hash.slice(1);
-  setTab(['today', 'rules', 'groups', 'history', 'traffic', 'settings'].includes(t) ? t : 'today');
+  setTab(['today', 'rules', 'groups', 'history', 'traffic', 'settings'].includes(t) ? t : S.tab);
+  if (S.started) return;
+  S.started = true;
   setInterval(() => {
-    if (document.hidden || S.tab !== 'today') return;
-    loadStatus().then(render).catch(e => toast(e.message, true));
+    if (document.hidden || signedOut() || S.tab !== 'today') return;
+    loadStatus().then(render).catch(e => { if (e.status !== 401) toast(e.message, true); });
   }, 30000);
   // traffic: the 3-minute view moves every few seconds, the others once a minute
   setInterval(() => {
-    if (document.hidden || S.tab !== 'traffic') return;
+    if (document.hidden || signedOut() || S.tab !== 'traffic') return;
     if (Date.now() - TR.loadedAt >= (TR.range === '3m' ? 15000 : 60000)) loadTraffic();
   }, 5000);
   // an installed app is resumed rather than reopened: refresh right away instead of waiting for the timer
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
+    if (document.hidden || signedOut()) return;
     if (S.tab === 'traffic') { loadTraffic(); return; }
     if (S.tab !== 'today') return;
-    loadStatus().then(render).catch(e => toast(e.message, true));
+    loadStatus().then(render).catch(e => { if (e.status !== 401) toast(e.message, true); });
   });
 }
 start();

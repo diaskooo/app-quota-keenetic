@@ -63,6 +63,9 @@ type Service struct {
 
 	wake chan struct{}
 	cat  catalogCache
+
+	bindLAN  func(addr string) error
+	lanAddrs func() ([]LANAddr, error)
 }
 
 // Options configure a Service.
@@ -75,6 +78,11 @@ type Options struct {
 	Version string
 	Mode    string        // ModeDryRun (default) or ModeRun
 	Retry   time.Duration // delay after an incomplete cycle; defaults to RetryEvery
+
+	// BindLAN starts serving the page on the home-network address ("" = stop); nil means "lan_listen" can be
+	// changed only in the file. LANAddrs lists the router's own addresses for that setting.
+	BindLAN  func(addr string) error
+	LANAddrs func() ([]LANAddr, error)
 }
 
 // New loads persisted state and returns a ready service. A corrupt state file is moved aside
@@ -107,6 +115,7 @@ func New(o Options) (*Service, error) {
 	s := &Service{
 		r: o.Router, cfg: o.Config, paths: o.Paths, now: o.Now, log: o.Log,
 		version: o.Version, mode: o.Mode, retry: o.Retry, st: st, zone: time.Local, wake: make(chan struct{}, 1),
+		bindLAN: o.BindLAN, lanAddrs: o.LANAddrs,
 	}
 	s.status = Status{Version: o.Version, Mode: o.Mode, StartedAt: o.Now()}
 	return s, nil
@@ -638,6 +647,13 @@ type Status struct {
 	Pending      []string          `json:"pending_commands,omitempty"` // dry-run: what run mode would execute
 	Events       []Event           `json:"events,omitempty"`
 	Rules        []RuleStatus      `json:"rules"`
+	LAN          LANStatus         `json:"lan"`
+}
+
+// LANStatus is the state of the page on the home-network address (config "lan_listen").
+type LANStatus struct {
+	Addr  string `json:"addr,omitempty"`  // address being served
+	Error string `json:"error,omitempty"` // why the configured address is not served
 }
 
 // Event is a notable thing that happened (shown in the UI).

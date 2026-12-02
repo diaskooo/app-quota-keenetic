@@ -1,6 +1,6 @@
 'use strict';
 // Service worker: makes the page installable and opens it offline with a "no connection" banner.
-// While online it does not intercept anything, so the browser itself handles the Basic auth of the Keenetic proxy.
+// While online it does not intercept anything: the page and the API (with its session cookie) go to the server as usual.
 // The server replaces the version with a hash of the UI files: a new build → new worker → fresh cache.
 const VERSION = '__AQ_VERSION__';
 const CACHE = 'appquota-' + VERSION;

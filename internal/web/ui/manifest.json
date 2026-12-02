@@ -1,6 +1,6 @@
 {
-  "name": "Квоты приложений",
-  "short_name": "Квоты",
+  "name": "appquota",
+  "short_name": "appquota",
   "description": "Суточные лимиты времени на приложения — роутер Keenetic",
   "lang": "ru",
   "id": "/",

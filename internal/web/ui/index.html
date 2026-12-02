@@ -3,18 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Квоты приложений</title>
+<title>appquota</title>
 <meta name="theme-color" content="#1b2434" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="color-scheme" content="dark light">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<!-- the Keenetic proxy asks for Basic auth: without use-credentials the manifest gets 401 and the page is not installable -->
+<!-- use-credentials: still installable if the Keenetic proxy in front asks for its own (Basic) login -->
 <link rel="manifest" href="manifest.json" crossorigin="use-credentials">
 </head>
 <body>
+<div id="login" class="login" hidden>
+  <div class="login-side">
+    <form id="login-form" class="login-card" novalidate>
+      <h1>Вход в appquota</h1>
+      <div class="ofield">
+        <input id="login-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required placeholder=" ">
+        <label for="login-user">Имя пользователя</label>
+      </div>
+      <div class="ofield">
+        <input id="login-pass" name="password" type="password" autocomplete="current-password" required placeholder=" ">
+        <label for="login-pass">Пароль</label>
+        <button id="login-eye" class="eye" type="button" aria-label="Показать пароль" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button>
+      </div>
+      <div id="login-err" class="err" role="alert"></div>
+      <button id="login-submit" class="btn primary block" type="submit">Войти</button>
+      <p class="muted login-hint">Учётная запись пользователя роутера Keenetic</p>
+    </form>
+  </div>
+  <div class="login-brand" aria-hidden="true"><span>appquota</span></div>
+</div>
 <header class="appbar">
-  <h1><span class="brand">Квоты</span> <span class="model">приложений</span></h1>
+  <h1><span class="brand">appquota</span></h1>
   <span id="health" class="health" role="status"></span>
 </header>
 <nav id="tabs" aria-label="Разделы">

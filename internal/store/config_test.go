@@ -77,6 +77,18 @@ func TestParseConfigRejects(t *testing.T) {
 		{"listen not loopback", func(s string) string {
 			return strings.Replace(s, `"version": 1`, `"version": 1, "listen": "0.0.0.0:8091"`, 1)
 		}, "только 127.0.0.1"},
+		{"lan_listen on all interfaces", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "lan_listen": "0.0.0.0:8091"`, 1)
+		}, "lan_listen: нужен частный IPv4"},
+		{"lan_listen public address", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "lan_listen": "203.0.113.5:8091"`, 1)
+		}, "lan_listen: нужен частный IPv4"},
+		{"lan_listen without port", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "lan_listen": "192.168.1.1"`, 1)
+		}, "lan_listen: ожидается \"auto\", \"off\" или адрес"},
+		{"lan_listen host name", func(s string) string {
+			return strings.Replace(s, `"version": 1`, `"version": 1, "lan_listen": "my.router:8091"`, 1)
+		}, "lan_listen: ожидается \"auto\", \"off\" или адрес"},
 		{"tiny rule threshold", func(s string) string {
 			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "threshold_bytes": 10,`, 1)
 		}, "threshold_bytes минимум"},
@@ -88,6 +100,23 @@ func TestParseConfigRejects(t *testing.T) {
 				t.Errorf("err = %v, want containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestParseConfigLANListen(t *testing.T) {
+	c, err := ParseConfig([]byte(validConfig))
+	if err != nil || c.LANListen != LANAuto {
+		t.Fatalf("default lan_listen = %q (%v), want %q", c.LANListen, err, LANAuto)
+	}
+	for _, addr := range []string{"192.168.1.1:8091", "10.0.0.1:80", "172.16.5.1:8091", LANAuto, LANOff} {
+		raw := strings.Replace(validConfig, `"version": 1`, `"version": 1, "lan_listen": "`+addr+`"`, 1)
+		c, err := ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", addr, err)
+		}
+		if c.LANListen != addr || c.Listen != DefaultListen {
+			t.Errorf("%s: lan_listen = %q, listen = %q", addr, c.LANListen, c.Listen)
+		}
 	}
 }
 

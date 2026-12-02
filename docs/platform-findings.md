@@ -74,6 +74,30 @@
   `no auth`, тот же upstream), создан через `ndmc -c` из Entware и сохранён. Из LAN `https://appquota-lan.<имя-KeenDNS>.keenetic.name`
   — 200 без логина, POST без `X-AQ-Request` — 403. Имя резолвится во внешний адрес (hairpin), источник остаётся LAN.
   Компромисс: устройства с квотой тоже в LAN и могут открыть страницу.
+  **Убрано (2026-12-02):** страница всегда требует входа (своя форма, пароль проверяет роутер), прокси `appquota-lan`
+  удаляется при установке; из дома без KeenDNS — `lan_listen` (тоже со входом).
+
+## Вход в веб-интерфейс роутера, `/auth` (2026-12-02)
+- `GET http://127.0.0.1/auth` (порт 80, из Entware) → `401` и два `WWW-Authenticate`: `x-ndw2-interactive realm=… challenge=…
+  session_cookie=…` и `x-ndw4-interactive endpoint="/auth" data="e30="`; cookie сессии живёт 20 с (`Max-Age=20`).
+- **`x-ndw2`** (`sha256(challenge + md5(login:realm:password))`) пароль `admin`, заданный на KeeneticOS 5, **не принимает**
+  (401 и с loopback, и с ПК) — у такого пароля нет ndw2-верификатора. Веб-панель сначала пробует ndw4, ndw2 — запасной.
+- **`x-ndw4-interactive`** (восстановлено по JS веб-панели 5.02, проверено на роутере — вход `admin` проходит):
+  1. `POST /auth {login, nonce: b64(16 байт)}` → 401, `X-NDM-Data` = b64 JSON `{salt (16 байт), nonce, iter: 2, memcost: 8}`;
+  2. `key = Argon2id(password, salt, iter, memcost КиБ, 1 поток, 64 байта)`; `ck = HMAC-SHA3-512(key, "NDW4 Interactive Client Key")`,
+     `sk = HMAC(key, "NDW4 Interactive Server Key")`, `stored = SHA3-512(ck)`;
+     `msg = login1=L,nonce1=N1;iter2=I,memcost2=M,nonce2=N2,salt2=S;login3=L,nonce3=N2`;
+     `POST {login, nonce: N2, proof: b64(ck ⊕ HMAC(stored, msg))}` → 401, `X-NDM-Data` `{signature}`;
+  3. `signature` должна равняться `HMAC(sk, msg)` — иначе пароль неверен (для неизвестного пользователя ответ такой же,
+     подпись-приманка); `POST {login, nonce: N2, "signature-proof": b64(ck ⊕ HMAC(stored, msg + ";signature4=" + signature))}` → 200.
+  Argon2id на роутере — 3–11 мс.
+- Неудачные входы с `127.0.0.1` lockout-policy роутера не блокирует (`Netfilter::Lockout::Manager: "Http": system failed …
+  invalid address '127.0.0.1'`) — от перебора защищает собственный лимит appquota (5 ошибок → 5 мин).
+- ❗ В журнале при опросе RCI: `Core::Scgi::Auth::Handler: obsolete unauthenticated loopback RCI access will be removed soon,
+  consider switching to access tokens`. Доступ к RCI на `127.0.0.1:79` без авторизации, на котором стоит appquota, в будущих
+  прошивках уберут — понадобится авторизация RCI (токен доступа).
+- Прокси `appquota`: `auth` выключается RCI-запросом `{"ip":{"http":{"proxy":{"name":"appquota","auth":{"no":true}}}}}`
+  (ответ `"appquota": disabled authentication`), затем `system configuration save`.
 
 ## ❗ Инцидент: служба NTCE выключилась во время установки Entware
 - В резервной копии 17:44 есть `service ntce`; после установки Entware (~18:00) строки нет ни в running-, ни в startup-config.

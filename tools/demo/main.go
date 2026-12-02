@@ -67,13 +67,13 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:8090", "address")
 	flag.Parse()
 	d := newDemo()
-	log.Printf("demo UI: http://%s", *listen)
-	log.Fatal(http.ListenAndServe(*listen, web.NewHandler(d)))
+	log.Printf("demo UI: http://%s (вход: любое имя, пароль demo)", *listen)
+	log.Fatal(http.ListenAndServe(*listen, web.NewHandler(d, time.Now)))
 }
 
 func newDemo() *demo {
 	cfg := &store.Config{
-		Version: 1, Enabled: true, PollIntervalSec: 300, ThresholdBytes: 512 << 10, Listen: "127.0.0.1:8091", NTCEAutorecover: true,
+		Version: 1, Enabled: true, PollIntervalSec: 300, ThresholdBytes: 512 << 10, Listen: "127.0.0.1:8091", LANListen: store.LANAuto, NTCEAutorecover: true,
 		Groups: []store.Group{
 			{ID: "kids", Name: "Дети", Hosts: []string{tablet, phone}},
 			{ID: "living", Name: "Гостиная", Hosts: []string{tv}},
@@ -101,7 +101,7 @@ func newDemo() *demo {
 	d := &demo{cfg: cfg, start: now.Add(-26 * time.Hour), ov: map[string]store.Overrides{"tiktok": {BonusMin: 15}}}
 	d.status = service.Status{
 		Version: "demo", Mode: service.ModeRun, StartedAt: d.start, ClockSynced: true, Uptime: 93600,
-		NTCE: router.NTCEHealth{ServiceEnabled: true, DatabaseHosts: 5},
+		NTCE: router.NTCEHealth{ServiceEnabled: true, DatabaseHosts: 5}, LAN: demoLAN(store.LANAuto),
 		Events: []service.Event{
 			{At: now.Add(-3 * time.Hour), Text: "Игры: лимит исчерпан, доступ закрыт."},
 			{At: now.Add(-95 * time.Minute), Text: "TikTok: добавлено 15 мин."},
@@ -205,6 +205,29 @@ func (d *demo) Uninstall(context.Context) error {
 }
 func (d *demo) Wake() {}
 
+func demoLAN(v string) service.LANStatus {
+	switch v {
+	case store.LANOff:
+		return service.LANStatus{}
+	case store.LANAuto, "":
+		return service.LANStatus{Addr: "192.168.1.1:8091"}
+	}
+	return service.LANStatus{Addr: v}
+}
+
+// LANAddrs pretends to be a router with a home and a guest segment.
+func (d *demo) LANAddrs() ([]service.LANAddr, error) {
+	return []service.LANAddr{{IP: "192.168.1.1", Interface: "br0"}, {IP: "10.1.30.1", Interface: "br1"}}, nil
+}
+
+// Login accepts any name with the password "demo".
+func (d *demo) Login(ctx context.Context, login, password string) error {
+	if password != "demo" {
+		return router.ErrBadCredentials
+	}
+	return nil
+}
+
 func revision(c *store.Config) string {
 	raw, _ := json.Marshal(c)
 	sum := sha256.Sum256(raw)
@@ -231,6 +254,7 @@ func (d *demo) UpdateConfig(raw []byte, ifRevision string) (string, error) {
 		return "", service.ErrConflict
 	}
 	d.cfg = c
+	d.status.LAN = demoLAN(c.LANListen) // nothing is bound: the demo only shows the setting
 	d.status.Events = append(d.status.Events, service.Event{At: time.Now(), Text: "Настройки изменены."})
 	return revision(c), nil
 }
