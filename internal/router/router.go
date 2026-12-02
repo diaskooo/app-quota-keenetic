@@ -103,4 +103,12 @@ type Router interface {
 	// SetProxy creates or changes the web server reverse proxy name, or removes it (p = nil), and saves the
 	// configuration.
 	SetProxy(ctx context.Context, name string, p *Proxy) error
+
+	// Access is how RCI is reached: with an access token, without authentication (obsolete) or not at all.
+	Access() Access
+	// SetAccessToken keeps the owner's RCI access token after checking it with a request; "" issues a new
+	// token automatically. appquota's previous token is deleted on the router.
+	SetAccessToken(ctx context.Context, token string) error
+	// RevokeAccessToken deletes the tokens appquota issued and stops issuing new ones (uninstall).
+	RevokeAccessToken(ctx context.Context) error
 }

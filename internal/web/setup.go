@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/diaskooo/app-quota-keenetic/internal/router"
 	"github.com/diaskooo/app-quota-keenetic/internal/service"
 	"github.com/diaskooo/app-quota-keenetic/internal/update"
 )
@@ -53,6 +54,25 @@ func setupRoutes(mux *http.ServeMux, c Controller) {
 		switch {
 		case errors.Is(err, service.ErrNoKeenDNS):
 			writeError(w, http.StatusConflict, err.Error())
+		case err != nil:
+			writeError(w, http.StatusBadGateway, err.Error())
+		default:
+			writeJSON(w, http.StatusOK, c.Status())
+		}
+	})
+
+	mux.HandleFunc("POST /api/rci-token", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Token *string `json:"token"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Token == nil {
+			writeError(w, http.StatusBadRequest, `ожидается {"token": "…"} ("" — выпустить новый)`)
+			return
+		}
+		err := c.SetRCIToken(r.Context(), *req.Token)
+		switch {
+		case errors.Is(err, router.ErrBadToken):
+			writeError(w, http.StatusBadRequest, err.Error())
 		case err != nil:
 			writeError(w, http.StatusBadGateway, err.Error())
 		default:

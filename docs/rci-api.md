@@ -4,7 +4,15 @@
 С ПК нужна авторизация (`GET /auth` → `X-NDM-Realm`, `X-NDM-Challenge`; `POST /auth {login, password: sha256(challenge + md5(login:realm:password))}`).
 Это схема `x-ndw2-interactive`; пароли, заданные на KeeneticOS 5, проверяются только схемой `x-ndw4-interactive` —
 см. `docs/platform-findings.md`, «Вход в веб-интерфейс роутера».
-Изнутри роутера `http://127.0.0.1:79/rci/` по данным форума — без авторизации (проверить в M1, T1.2 п.1).
+Изнутри роутера — `http://127.0.0.1:79/rci/` с токеном доступа в заголовке `X-NDMA-TKN` (неверный или удалённый
+токен — 403). Без токена на 5.02 запросы ещё проходят, но с предупреждением в журнале: такой доступ уберут.
+Токены — `docs/research-rci-tokens.md`:
+
+```json
+[{"parse":"authentication token generate appquota"}]   → {"parse": {"id": 3, "value": "<56 символов>", "status": [...]}}
+[{"show":{"authentication":{"token":{}}}}]             → {"show": {"authentication": {"token": {"3": {"id", "user", "user-data", "truncated-value", "expires", "last-access", ...}}}}}
+[{"parse":"authentication token delete 3"}]            → message "removed a token for user \"admin\"."
+```
 
 Фикстуры: `testdata/rci_*.json` (сняты `tools/capture.ps1`, обезличены).
 

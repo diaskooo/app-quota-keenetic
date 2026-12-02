@@ -36,6 +36,12 @@ type Fake struct {
 	AuthErr error               // router unreachable during Authenticate / UserTags
 
 	ProxyErr error // SetProxy fails
+
+	Acc       Access   // returned by Access
+	TokenErr  error    // SetAccessToken fails
+	TokenSets []string // every SetAccessToken value ("" = issue a new one)
+	Revoked   int      // RevokeAccessToken calls
+	RevokeErr error    // RevokeAccessToken fails
 }
 
 // NewFake returns an empty fake.
@@ -321,4 +327,31 @@ func setOp(list []string, v string, remove bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Access implements Router.
+func (f *Fake) Access() Access {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Acc
+}
+
+// SetAccessToken implements Router: records the call; on success access is by token.
+func (f *Fake) SetAccessToken(ctx context.Context, token string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.TokenSets = append(f.TokenSets, token)
+	if f.TokenErr != nil {
+		return f.TokenErr
+	}
+	f.Acc = Access{Mode: AccessToken, Own: token == ""}
+	return nil
+}
+
+// RevokeAccessToken implements Router.
+func (f *Fake) RevokeAccessToken(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Revoked++
+	return f.RevokeErr
 }

@@ -130,6 +130,11 @@ func (f *fakeCtl) SetPublish(ctx context.Context, on bool) error {
 	return f.setupErr
 }
 
+func (f *fakeCtl) SetRCIToken(ctx context.Context, token string) error {
+	f.calls = append(f.calls, "rci-token:"+token)
+	return f.setupErr
+}
+
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func healthy() service.Status {

@@ -50,6 +50,38 @@ func (c *RCI) Authenticate(ctx context.Context, login, password string) error {
 	if err != nil {
 		return err
 	}
+	if err := a.check(ctx, login, password); err != nil {
+		return err
+	}
+	// the router refuses RCI and automatic issuing failed: the session of this login can issue a token
+	if c.Tokens.wantsSessionIssue() {
+		c.issueBySession(ctx, a, login)
+	}
+	return nil
+}
+
+// issueBySession issues an RCI access token through the web-interface session of a successful login and
+// keeps it. Failures are logged: the login itself succeeded.
+func (c *RCI) issueBySession(ctx context.Context, a *authClient, login string) {
+	t := c.Tokens
+	tok, err := issueViaSession(ctx, a.cl, a.endpoint, login)
+	if errors.Is(err, errNoWebAccess) {
+		return // the login is refused next (service.Login), with its own message
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err == nil {
+		err = t.adoptLocked(ctx, c, tok)
+	}
+	if err != nil {
+		t.setError("выпуск токена доступа при входе: " + err.Error())
+		t.logf("токен доступа RCI: выпуск при входе не удался: %v", err)
+	}
+}
+
+// check runs the password exchange of the router's web interface; the session cookie stays in a.cl.
+func (a *authClient) check(ctx context.Context, login, password string) error {
+	endpoint := a.endpoint
 	offer, err := a.offer(ctx)
 	if err != nil {
 		return err

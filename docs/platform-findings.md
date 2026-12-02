@@ -98,7 +98,8 @@
   invalid address '127.0.0.1'`) — от перебора защищает собственный лимит appquota (5 ошибок → 5 мин).
 - ❗ В журнале при опросе RCI: `Core::Scgi::Auth::Handler: obsolete unauthenticated loopback RCI access will be removed soon,
   consider switching to access tokens`. Доступ к RCI на `127.0.0.1:79` без авторизации, на котором стоит appquota, в будущих
-  прошивках уберут — понадобится авторизация RCI (токен доступа).
+  прошивках уберут — понадобится авторизация RCI (токен доступа). Research, проверки T1–T9 и реализация — `docs/research-rci-tokens.md`: appquota с этой версии ходит в RCI с токеном
+  (`X-NDMA-TKN`), выпущенным через `/bin/ndmc`.
 - Прокси `appquota`: `auth` выключается RCI-запросом `{"ip":{"http":{"proxy":{"name":"appquota","auth":{"no":true}}}}}`
   (ответ `"appquota": disabled authentication`), затем `system configuration save`.
 
