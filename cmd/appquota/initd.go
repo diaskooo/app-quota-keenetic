@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,8 +80,8 @@ func (s *initScript) run(action string) int {
 		}
 		return s.start()
 	case "status":
-		if pid, ok := s.running(); ok {
-			fmt.Fprintf(s.out, "appquota: running (supervisor %d)\n", pid)
+		if sups := s.supervisors(); len(sups) > 0 {
+			fmt.Fprintf(s.out, "appquota: running (supervisor %d)\n", sups[0])
 			return 0
 		}
 		fmt.Fprintln(s.out, "appquota: stopped")
@@ -105,8 +106,29 @@ func (s *initScript) running() (int, bool) {
 	return pid, len(args) > 1 && args[1] == "supervise"
 }
 
+// supervisors are the running supervisors: the one in the pidfile and any other of this binary found in /proc.
+// The pidfile alone may miss one (its write failed, two "start" ran at once), and a supervisor left running
+// would start the service again right after stop — also during a removal.
+func (s *initScript) supervisors() []int {
+	var out []int
+	if pid, ok := s.running(); ok {
+		out = append(out, pid)
+	}
+	for _, pid := range s.os.pids() {
+		args := s.os.cmdline(pid)
+		if len(args) > 1 && args[0] == s.p.Bin && args[1] == "supervise" && !slices.Contains(out, pid) {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
 func (s *initScript) start() int {
-	if _, ok := s.running(); ok {
+	if sups := s.supervisors(); len(sups) > 0 {
+		if _, ok := s.running(); !ok {
+			os.MkdirAll(filepath.Dir(s.p.PID), 0o755)
+			os.WriteFile(s.p.PID, []byte(strconv.Itoa(sups[0])+"\n"), 0o644) // best effort: stop finds it anyway
+		}
 		fmt.Fprintln(s.out, "appquota: already running")
 		return 0
 	}
@@ -133,11 +155,15 @@ func (s *initScript) start() int {
 }
 
 func (s *initScript) stop() int {
-	if pid, ok := s.running(); ok {
-		s.os.term(pid)
-		if !s.waitGone(func() bool { _, ok := s.running(); return ok }) {
+	if sups := s.supervisors(); len(sups) > 0 {
+		for _, pid := range sups {
+			s.os.term(pid)
+		}
+		if !s.waitGone(func() bool { return len(s.supervisors()) > 0 }) {
 			fmt.Fprintf(s.out, "appquota: supervisor did not stop in %s, killing it\n", s.stopIn)
-			s.os.kill(pid)
+			for _, pid := range s.supervisors() {
+				s.os.kill(pid)
+			}
 		}
 	}
 	// a service process left without its supervisor: stop it too, or "uninstall" would race with it

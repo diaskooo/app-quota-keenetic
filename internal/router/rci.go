@@ -240,7 +240,8 @@ func parseZone(raw json.RawMessage) (*time.Location, error) {
 	}
 	tz := cd.Show.Clock.Date.TZ
 	if len(tz) == 0 {
-		return time.UTC, nil
+		// unknown (State.Zone nil): the caller keeps the zone it has; UTC would move the local date back and forth
+		return nil, nil
 	}
 	// The zone database (handles DST) comes from ZONEINFO / the system, else from the copy embedded by
 	// cmd/appquota (time/tzdata); the fixed standard offset is left for unknown locality names.

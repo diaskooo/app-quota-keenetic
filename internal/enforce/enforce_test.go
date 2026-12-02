@@ -158,3 +158,31 @@ func TestProfileName(t *testing.T) {
 		t.Errorf("ProfileName = %q", got)
 	}
 }
+
+func TestBlocks(t *testing.T) {
+	want := Want{Apps: []string{"youtube"}, Groups: []string{"games"}}
+	full := apply(t, home(), Plan(home(), map[string]Want{tablet: want}))
+	tests := []struct {
+		name string
+		fc   router.FilterConfig
+		mac  string
+		w    Want
+		want bool
+	}{
+		{"profile holds everything", full, tablet, want, true},
+		{"upper-case MAC", full, strings.ToUpper(tablet), want, true},
+		{"part of the targets", full, tablet, Want{Apps: []string{"youtube"}}, true},
+		{"a target missing", full, tablet, Want{Apps: []string{"youtube", "tiktok"}}, false},
+		{"another host", full, phone, Want{Apps: []string{"youtube"}}, false},
+		{"own profile only", home(), tablet, Want{Apps: []string{"tiktok"}}, false},
+		{"not assigned", apply(t, full, []string{"no ntce filter assign host " + tablet + " " + ProfileName(tablet)}), tablet, want, false},
+		{"disabled", apply(t, full, []string{"no ntce filter profile " + ProfileName(tablet) + " enable"}), tablet, want, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Blocks(tt.fc, tt.mac, tt.w); got != tt.want {
+				t.Errorf("Blocks = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

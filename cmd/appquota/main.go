@@ -49,6 +49,7 @@ const usage = `usage: appquota <command> [flags]
   dry-run     run the service observing only (older init scripts; the config's "mode" wins when set)
   mode        print the mode, or set it: appquota mode run|dry-run [-if-unset] [-config file]
   uninstall   remove appquota's profiles, speed limits and priorities from the router
+  reenable    clear the "switched off" mark left by uninstall or the page: appquota reenable [-state-dir dir]
   init        act as the init script: appquota init start|stop|restart|status
   version     print the version`
 
@@ -68,6 +69,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return supervise(rest, stderr)
 	case "mode":
 		return setMode(rest, stdout, stderr)
+	case "reenable":
+		return reenable(rest, stdout, stderr)
 	case "init":
 		return runInit(rest, stdout)
 	default:
@@ -191,9 +194,9 @@ func serve(mode string, args []string, stderr io.Writer) int {
 	m := newMaintenance(svc, exit, *logPath, logger)
 	handler := web.NewHandler(controller{svc, m}, time.Now)
 	// loopback is reached only through the KeenDNS proxy, which the browser talks to over HTTPS
-	srv := &http.Server{Handler: web.SecureCookies(handler), ReadHeaderTimeout: 10 * time.Second}
+	srv := web.NewServer(web.SecureCookies(handler))
 	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(web.LimitListener(ln, web.MaxConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Printf("http: %v", err)
 			stop()
 		}

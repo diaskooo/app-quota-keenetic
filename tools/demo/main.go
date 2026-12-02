@@ -537,7 +537,7 @@ func (d *demo) Journal() service.Journal {
 }
 
 func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traffic, error) {
-	steps := map[string][2]int{"3m": {3, 60}, "1h": {60, 60}, "3h": {180, 60}, "1d": {1350, 64}}
+	steps := map[string][2]int{"3m": {3, 60}, "1h": {60, 60}, "3h": {180, 60}, "1d": {1440, 64}}
 	sp, ok := steps[q.Range]
 	if !ok {
 		return service.Traffic{}, fmt.Errorf("range %q", q.Range)

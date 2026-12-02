@@ -32,6 +32,7 @@ type simRouter struct {
 	now      *time.Time
 	watching map[string]func(time.Time) bool // mac -> is the device streaming YouTube at this moment
 	synced   bool
+	zone     *time.Location // the router's time zone; nil = zone
 	ntceOff  bool
 	queries  [][]router.Query
 	filter   router.FilterConfig
@@ -102,7 +103,11 @@ func homeFilter() router.FilterConfig {
 func (r *simRouter) uptime() float64 { return r.now.Sub(r.boot).Seconds() }
 
 func (r *simRouter) State(ctx context.Context) (router.State, error) {
-	st := router.State{Uptime: r.uptime(), Synced: r.synced, Zone: zone,
+	z := zone
+	if r.zone != nil {
+		z = r.zone
+	}
+	st := router.State{Uptime: r.uptime(), Synced: r.synced, Zone: z,
 		NTCE: router.NTCEHealth{ServiceEnabled: !r.ntceOff, StatsEnabled: true, DatabaseHosts: 2}, Present: map[string]map[router.Target]bool{},
 		Filter: r.filter.Clone(), Shapes: router.CloneShapes(r.shapes), QoS: maps.Clone(r.qos)}
 	for mac, w := range r.watching {
@@ -162,7 +167,7 @@ func (r *simRouter) Series(ctx context.Context, qs []router.Query) ([]router.Ser
 	up := r.uptime()
 	for i, q := range qs {
 		out[i].Query = q
-		step := router.StepSeconds(q.Target.Kind, q.Detail)
+		step := router.StepSeconds(q.Detail)
 		newest := float64(int64(up/step)) * step
 		for k := 0; k < 64; k++ {
 			t := newest - float64(k)*step
@@ -392,6 +397,38 @@ func TestMidnightRolloverWritesHistoryAndResetsToday(t *testing.T) {
 	}
 	if hist[0].Date != "2026-12-01" || hist[0].Rules["youtube"].Minutes != 30 || hist[0].Rules["youtube"].Hosts[tablet] != 30 {
 		t.Errorf("history record = %+v", hist[0])
+	}
+}
+
+// The owner sets a zone ten hours to the west by mistake and puts it back: the date goes back over midnight and
+// returns. Today's minutes must survive and the previous day must be closed once.
+func TestDateGoingBackKeepsToday(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, zone)
+	next := day.AddDate(0, 0, 1)
+	watch := func(t time.Time) bool {
+		return between(day, [2]string{"23:00", "23:30"})(t) || between(next, [2]string{"00:10", "00:20"})(t)
+	}
+	h := newHarness(t, day.Add(22*time.Hour+50*time.Minute), testConfig(t, tablet), map[string]func(time.Time) bool{tablet: watch})
+	h.runUntil(t, next.Add(30*time.Minute), 5*time.Minute)
+	if got := ruleStatus(t, h.svc.Status(), "youtube").Used; got != 10 {
+		t.Fatalf("precondition: used today = %d, want 10", got)
+	}
+
+	h.r.zone = time.FixedZone("UTC-5", -5*3600)
+	h.runUntil(t, next.Add(40*time.Minute), 5*time.Minute)
+	h.r.zone = nil
+	h.runUntil(t, next.Add(50*time.Minute), 5*time.Minute)
+
+	st := h.svc.Status()
+	if st.Today != "2026-12-02" {
+		t.Errorf("today = %s", st.Today)
+	}
+	if got := ruleStatus(t, st, "youtube").Used; got != 10 {
+		t.Errorf("used today = %d after the zone went back and forth, want 10", got)
+	}
+	hist, err := store.LoadHistory(h.paths.History)
+	if err != nil || len(hist) != 1 || hist[0].Date != "2026-12-01" || hist[0].Rules["youtube"].Minutes != 30 {
+		t.Errorf("history = %+v, err = %v; want one record for 2026-12-01 with 30 minutes", hist, err)
 	}
 }
 

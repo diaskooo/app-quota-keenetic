@@ -161,7 +161,7 @@ func DetailFor(watermark, uptimeNow float64) int {
 	gap := uptimeNow - watermark
 	for _, d := range []int{1, 2} {
 		// details 1 and 2 have the same step for every target kind
-		if gap <= 62*router.StepSeconds(router.KindApplication, d) {
+		if gap <= 62*router.StepSeconds(d) {
 			return d
 		}
 	}
@@ -174,8 +174,6 @@ type Input struct {
 	Rule      string
 	MAC       string
 	Threshold int64 // bytes per minute for a minute to count as active
-	// Kind is the kind of the rule's targets: the bucket width at detail 3 depends on it (router.StepSeconds).
-	Kind      router.TargetKind
 	Detail    int
 	Series    []router.Series
 	UptimeNow float64
@@ -189,6 +187,10 @@ type Input struct {
 // added to the rule total. Traffic is counted too, except for the blocked share of a bucket (the router's
 // dropped retries are not usage). If any series of the batch failed, nothing is ingested and the watermark
 // stays, so the same buckets are retried with complete data on the next poll.
+//
+// A point is stamped with the end of its bucket (router.StepSeconds). When the detail gets coarser (the service
+// was away for over an hour), the first bucket after the watermark starts before it: that part was already
+// accounted from finer buckets, so only the rest of the bucket is new.
 func (l *Ledger) Ingest(in Input) (added int) {
 	l.init()
 	for _, s := range in.Series {
@@ -196,8 +198,9 @@ func (l *Ledger) Ingest(in Input) (added int) {
 			return 0
 		}
 	}
-	step := router.StepSeconds(in.Kind, in.Detail)
-	closedLimit := in.UptimeNow - step // a bucket is complete once a full step has passed after its stamp
+	step := router.StepSeconds(in.Detail)
+	// the router lists closed buckets only; the newest one is still taken a step later, as a margin
+	closedLimit := in.UptimeNow - step
 	key := wmKey(in.Rule, in.MAC)
 	wm := l.Watermarks[key]
 
@@ -232,7 +235,16 @@ func (l *Ledger) Ingest(in Input) (added int) {
 		n := activeMinutes(bytes, in.Threshold, stepMin)
 		epoch := float64(in.NowEpoch) - (in.UptimeNow - t)
 		last := Minute(math.Floor(epoch / 60))
-		l.addBytes(in.Rule, in.MAC, last, unblockedShare(bytes, last, stepMin, in.Blocked))
+		span := stepMin // the bucket's minutes not accounted yet: (last-span, last]
+		if covered := int64(math.Floor((wm - (t - step)) / 60)); covered > 0 {
+			// The bucket starts before the watermark (t > wm, so covered < stepMin): take the share of its bytes
+			// for the rest, and the active minutes the finer buckets did not account, up to the rest's length.
+			span = stepMin - covered
+			bytes = bytes * span / stepMin
+			n -= int64(l.hostMinutesIn(in.Rule, in.MAC, last-Minute(stepMin)+1, last-Minute(span)+1))
+			n = min(max(n, 0), span)
+		}
+		l.addBytes(in.Rule, in.MAC, last, unblockedShare(bytes, last, span, in.Blocked))
 		for k := int64(0); k < n; k++ {
 			m := last - Minute(k)
 			if in.Blocked != nil && in.Blocked(m) {
@@ -260,6 +272,11 @@ func unblockedShare(bytes int64, last Minute, stepMin int64, blocked func(Minute
 		}
 	}
 	return bytes * free / stepMin
+}
+
+// hostMinutesIn is how many active minutes of the host the rule has in [from, to).
+func (l *Ledger) hostMinutesIn(rule, mac string, from, to Minute) int {
+	return l.Host[rule][mac].CountIn(from, to)
 }
 
 func (l *Ledger) addBytes(rule, mac string, m Minute, n int64) {

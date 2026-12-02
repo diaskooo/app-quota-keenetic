@@ -1110,20 +1110,26 @@ function chart(rows, axis) {
 const TR_RANGES = [['3m', '3 мин'], ['1h', '1 час'], ['3h', '3 часа'], ['1d', '1 день']];
 const TR_BY = [['app', 'Приложения'], ['group', 'Категории'], ['host', 'Устройства']];
 const TR_SLOTS = 7; // categorical colors --c1..--c7; the tail folds into "Другие" (--c-other)
-const TR = { by: 'app', mac: '', app: '', group: '', range: '3h', speed: false, data: null, err: '', loading: false, loadedAt: 0, slots: {} };
+const TR = { by: 'app', mac: '', app: '', group: '', range: '3h', speed: false, data: null, err: '', loading: false, loadedAt: 0, slots: {}, seq: 0 };
 
-async function loadTraffic() {
-  if (TR.loading) return;
+// loadTraffic fetches the chart for the current filter. A filter change (force) asks at once and the answer to an
+// earlier request is dropped, or it would be drawn under the new filter until the next refresh; the timer only
+// asks when no request is running.
+async function loadTraffic(force) {
+  if (TR.loading && !force) return;
+  const seq = ++TR.seq;
   TR.loading = true;
   const q = new URLSearchParams({ by: TR.by, range: TR.range });
   if (TR.mac) q.set('mac', TR.mac);
   if (TR.app && TR.by !== 'group') q.set('app', TR.app);
   if (TR.group) q.set('group', TR.group);
-  try {
-    TR.data = await api('GET', '/api/traffic?' + q);
-    TR.err = '';
-    assignSlots(TR.data.series);
-  } catch (e) { TR.err = e.message; } finally { TR.loading = false; TR.loadedAt = Date.now(); }
+  let data = null, err = '';
+  try { data = await api('GET', '/api/traffic?' + q); } catch (e) { err = e.message; }
+  if (seq !== TR.seq) return;
+  TR.loading = false;
+  TR.loadedAt = Date.now();
+  TR.err = err;
+  if (data) { TR.data = data; assignSlots(data.series); }
   if (S.tab === 'traffic') render();
 }
 // pickTrafficGroup narrows the chart to a category; a chosen application of another category is dropped.
@@ -1131,7 +1137,7 @@ function pickTrafficGroup(group) {
   const app = TR.data && (TR.data.apps || []).find(o => o.id === TR.app);
   setTraffic({ group, app: group && app && app.group !== group ? '' : TR.app });
 }
-function setTraffic(patch) { Object.assign(TR, patch, { allRows: false }); TR.data = null; render(); loadTraffic(); }
+function setTraffic(patch) { Object.assign(TR, patch, { allRows: false }); TR.data = null; render(); loadTraffic(true); }
 
 // assignSlots keeps a series' color while it stays on the chart; new series take the lowest free slot.
 function assignSlots(series) {

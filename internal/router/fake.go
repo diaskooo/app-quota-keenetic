@@ -213,7 +213,8 @@ func (fc FilterConfig) Clone() FilterConfig {
 }
 
 // ApplyFilterCommand interprets the single-line "ntce filter …" commands used by the service, mirroring
-// KeeneticOS behaviour observed in M1 (profiles are created implicitly by their first command).
+// KeeneticOS behaviour observed in M1 (profiles are created implicitly by their first command). Besides Fake, the
+// service uses it to know what the filter holds after the commands of a batch that went through.
 func ApplyFilterCommand(fc *FilterConfig, cmd string) error {
 	f := fields(cmd)
 	neg := len(f) > 0 && f[0] == "no"

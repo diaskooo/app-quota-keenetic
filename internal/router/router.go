@@ -23,17 +23,18 @@ type Target struct {
 }
 
 // Query asks for the traffic history of one target on one host.
-// Detail selects the rrd resolution: 0 = 3 s, 1 = 60 s, 2 = 180 s, 3 = 1350 s buckets (1440 s for KindHost),
-// 64 points each.
+// Detail selects the rrd resolution: 0 = 3 s, 1 = 60 s, 2 = 180 s, 3 = 1440 s buckets, 64 points each.
 type Query struct {
 	MAC    string
 	Target Target
 	Detail int
 }
 
-// StepSeconds returns the bucket width of an rrd detail level for a target kind: NTCE rrd and the per-host
-// chart differ only at detail 3 (1350 s and 1440 s).
-func StepSeconds(kind TargetKind, detail int) float64 {
+// StepSeconds returns the bucket width of an rrd detail level. NTCE rrd (applications, groups) and the per-host
+// chart have the same steps: 3, 60, 180 and 1440 s (KN-2310, KeeneticOS 5.2: the fixtures and a check on
+// 2026-12-02; earlier notes had 1350 s for NTCE at detail 3). A point is stamped with the end of its bucket and
+// is listed once the bucket is closed.
+func StepSeconds(detail int) float64 {
 	switch detail {
 	case 0:
 		return 3
@@ -42,10 +43,7 @@ func StepSeconds(kind TargetKind, detail int) float64 {
 	case 2:
 		return 180
 	}
-	if kind == KindHost {
-		return 1440
-	}
-	return 1350
+	return 1440
 }
 
 // Point is one rrd bucket: Uptime is the router uptime (seconds) the bucket is stamped with,
@@ -75,7 +73,7 @@ type NTCEHealth struct {
 type State struct {
 	Uptime  float64        // seconds since boot
 	Synced  bool           // NTP synchronized
-	Zone    *time.Location // router local time zone
+	Zone    *time.Location // router local time zone; nil if the router did not report one
 	NTCE    NTCEHealth
 	Present map[string]map[Target]bool // MAC -> targets (applications and their groups) seen on the host
 	Filter  FilterConfig               // NTCE filter profiles and assignments from running-config

@@ -43,9 +43,9 @@ func (l *LANServer) Bind(addr string) error {
 		if err != nil {
 			return fmt.Errorf("listen: %w", err)
 		}
-		next = &http.Server{Handler: RequireHost(l.handler, addr), ReadHeaderTimeout: 10 * time.Second}
+		next = NewServer(RequireHost(l.handler, addr))
 		go func() {
-			if err := next.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := next.Serve(LimitListener(ln, MaxConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				l.logf("http %s: %v", addr, err)
 			}
 		}()

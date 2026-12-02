@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/diaskooo/app-quota-keenetic/internal/store"
 )
 
 // fakeProcs is a process table. A process asked to stop exits unless it is stubborn.
@@ -160,6 +162,40 @@ func TestInitStopKillsStubbornAndLeftoverProcesses(t *testing.T) {
 	}
 }
 
+// A supervisor the pidfile does not name (its write failed, two "start" ran at once) would start the service again
+// five seconds after stop — also while uninstall runs. stop and status find it in the process table.
+func TestInitFindsSupervisorWithoutPidfile(t *testing.T) {
+	s, procs, out := newTestInit(t)
+	s.run("start")
+	first := procs.next
+	stray, _ := procs.spawn([]string{s.p.Bin, "supervise", "-config", s.p.Conf})
+	// a supervisor of another installation is not ours
+	procs.table[9] = []string{"/other/sbin/appquota", "supervise"}
+
+	if code := s.run("stop"); code != 0 {
+		t.Fatalf("stop: code %d", code)
+	}
+	if procs.table[first] != nil || procs.table[stray] != nil {
+		t.Errorf("supervisors left after stop: %v", procs.table)
+	}
+	if procs.table[9] == nil {
+		t.Error("stop ended a supervisor of another binary")
+	}
+
+	// no pidfile at all: status sees the supervisor, start does not run a second one and writes the pidfile
+	lone, _ := procs.spawn([]string{s.p.Bin, "supervise"})
+	out.Reset()
+	if code := s.run("status"); code != 0 || !strings.Contains(out.String(), strconv.Itoa(lone)) {
+		t.Errorf("status: code %d, %q; want running (supervisor %d)", code, out, lone)
+	}
+	if code := s.run("start"); code != 0 || len(procs.table) != 2 {
+		t.Errorf("start with a supervisor running: code %d, processes %v", code, procs.table)
+	}
+	if pid, ok := s.running(); !ok || pid != lone {
+		t.Errorf("pidfile names %d (%v), want %d", pid, ok, lone)
+	}
+}
+
 // fakeChild exits with code, or runs until term when code < 0.
 type fakeChild struct {
 	code   int
@@ -221,6 +257,37 @@ func TestSupervisor(t *testing.T) {
 	}
 }
 
+// TestHelperCrash is the service process of TestChildStderrGoesToLog: it dies the way the Go runtime does.
+func TestHelperCrash(t *testing.T) {
+	if os.Getenv("APPQUOTA_TEST_HELPER") != "crash" {
+		t.Skip("helper process of TestChildStderrGoesToLog")
+	}
+	os.Stderr.WriteString("fatal error: runtime: out of memory\n")
+	os.Exit(2)
+}
+
+func TestChildStderrGoesToLog(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "appquota.log")
+	if err := os.WriteFile(logPath, []byte("2026/12/01 12:00:00 earlier line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APPQUOTA_TEST_HELPER", "crash")
+	c, err := startChild(os.Args[0], []string{"-test.run=^TestHelperCrash$"}, logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := c.wait(); rc != 2 {
+		t.Errorf("exit code %d, want 2", rc)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "earlier line") || !strings.Contains(string(raw), "fatal error: runtime: out of memory") {
+		t.Errorf("log = %q, want the earlier line and the runtime's message appended", raw)
+	}
+}
+
 func TestSupervisorStopsService(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &fakeChild{code: -1, done: make(chan struct{})}
@@ -237,6 +304,38 @@ func TestSupervisorStopsService(t *testing.T) {
 	cancel()
 	if code := <-res; code != 0 || !c.termed {
 		t.Errorf("run = %d, child stopped %v; want 0 and the service asked to stop", code, c.termed)
+	}
+}
+
+func TestReenable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	st := store.NewState()
+	st.Uninstalled = true
+	st.Paused = true
+	if err := store.SaveState(path, st); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"reenable", "-state-dir", dir}, &out, &errOut); code != 0 || out.Len() == 0 {
+		t.Fatalf("reenable: code %d, out %q, err %q", code, out.String(), errOut.String())
+	}
+	got, err := store.LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Uninstalled || !got.Paused {
+		t.Errorf("after reenable: uninstalled=%v paused=%v, want false, true", got.Uninstalled, got.Paused)
+	}
+
+	// a new installation has no state: nothing to do, nothing written
+	empty := t.TempDir()
+	out.Reset()
+	if code := run([]string{"reenable", "-state-dir", empty}, &out, &errOut); code != 0 || out.Len() != 0 {
+		t.Errorf("reenable without state: code %d, out %q", code, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(empty, "state.json")); !os.IsNotExist(err) {
+		t.Errorf("reenable created a state file: %v", err)
 	}
 }
 

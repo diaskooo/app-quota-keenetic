@@ -557,6 +557,9 @@ func TestParseNdmcToken(t *testing.T) {
 		{name: "same line", out: "id: 7\nvalue: " + tokB + "\n", want: Token{ID: 7, Value: tokB}},
 		{name: "no such command", out: "Command::Base error[7405600]: no such command: token.\n\x1b[K", wantErr: "no such command"},
 		{name: "empty", out: "", wantErr: "пустой ответ"},
+		// a token without its id is not taken, and the error must not quote it (it goes to the log and status)
+		{name: "value first, no id", out: "value: " + tokA + "\n", wantErr: "ответ не разобран"},
+		{name: "value on the next line, no id", out: "\n   value: \n      " + tokA + "\n", wantErr: "ответ не разобран"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -564,6 +567,9 @@ func TestParseNdmcToken(t *testing.T) {
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("err = %v, want %q", err, tt.wantErr)
+				}
+				if err != nil && (strings.Contains(err.Error(), tokA) || strings.Contains(err.Error(), tokB)) {
+					t.Errorf("error quotes the token: %v", err)
 				}
 				return
 			}
