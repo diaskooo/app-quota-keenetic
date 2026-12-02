@@ -43,6 +43,7 @@ curl -b jar -H 'X-AQ-Request: 1' -d '{"minutes":30}' http://192.168.1.1:8091/api
 | `GET /api/hosts` | устройства роутера, их группы и где замечены приложения правил за 24 ч |
 | `GET /api/catalog?q=&kind=application\|group&limit=` | поиск приложений и категорий NTCE; без `q` — все категории |
 | `GET /api/history?days=` | итоги по дням (1–90, по умолчанию 30) и сегодня |
+| `GET /api/journal` | журнал за 7 дней, новые записи первыми: правило или расписание IntelliQoS сработало (`on`), сменило причину или приоритет (`change`), снято (`off`, с причиной `cause` и началом `since`) |
 | `GET /api/traffic?by=app\|group\|host&range=3m\|1h\|3h\|1d&mac=&app=&group=` | трафик по приложениям, категориям или устройствам |
 | `GET /api/lan-addrs` | частные IPv4-адреса роутера для `lan_listen` |
 | `GET /api/diag` | память процесса и роутера |

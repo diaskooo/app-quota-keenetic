@@ -469,6 +469,7 @@ func (s *Service) rolloverLocked(now time.Time) bool {
 		}
 		s.st.Blocks[rule] = kept
 	}
+	s.st.PruneJournal(now.Unix())
 	s.st.Day = date
 	s.log.Printf("новые сутки %s; итог за %s записан в историю", date, prevDate)
 	return true
@@ -600,9 +601,11 @@ func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.St
 		}
 	}
 
+	qos := s.qosWantLocked(now)
+	s.journalLocked(now, decisions, qos)
 	ch := changes{profiles: enforce.Plan(rs.Filter, desired)}
 	ch.shapes, ch.shapeLeases = enforce.PlanShapes(rs.Shapes, shapes, s.st.Shapes)
-	ch.qos, ch.qosLease = enforce.PlanQoS(rs.QoS, s.qosWantLocked(now), s.st.QoS)
+	ch.qos, ch.qosLease = enforce.PlanQoS(rs.QoS, qos, s.st.QoS)
 	if s.modeLocked() != ModeRun {
 		s.status.Pending = slices.Concat(ch.profiles, ch.shapes, ch.qos)
 		s.recordBlocksLocked(now, decisions, func(store.Rule) bool { return false })

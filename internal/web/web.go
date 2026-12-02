@@ -51,6 +51,8 @@ type Controller interface {
 	Hosts(ctx context.Context) ([]service.HostInfo, error)
 	Catalog(ctx context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error)
 	History(days int) (service.History, error)
+	// Journal is the log of rules and IntelliQoS schedule entries coming into force and lifted (last 7 days).
+	Journal() service.Journal
 	Traffic(ctx context.Context, q service.TrafficQuery) (service.Traffic, error)
 	LANAddrs() ([]service.LANAddr, error)
 	// EnableNTCE switches the traffic classifier and its statistics collector on.
@@ -218,6 +220,9 @@ func NewHandler(c Controller, now func() time.Time) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, h)
+	})
+	mux.HandleFunc("GET /api/journal", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, c.Journal())
 	})
 	mux.HandleFunc("GET /api/traffic", func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Query()

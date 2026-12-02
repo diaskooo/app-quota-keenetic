@@ -420,6 +420,12 @@ tr.off td { color: var(--text-gray); }
 td .devname ~ .subline { padding-left: 16px; }
 td .subline.warnline { color: var(--st-caution-text); }
 td .show-sm { display: none; }
+/* journal: a header row per day, the time column as narrow as it can be, the event chip above its explanation */
+table.journal tr.dayrow td { height: 40px; background: var(--table-header); font-weight: 700; }
+table.journal tbody tr.dayrow:hover td { background: var(--table-header); }
+table.journal td.jr-time { width: 1%; }
+table.journal .jr-event .subline { margin-top: 4px; }
+td .show-sm.jr-event { margin-top: 8px; }
 @media (max-width: 599px) {
   th.hide-sm, td.hide-sm { display: none; }
   td .show-sm { display: block; }

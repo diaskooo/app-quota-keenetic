@@ -3,7 +3,7 @@
 
 const S = {
   tab: 'today', status: null, cfg: null, rev: '', hosts: null, hostByMac: {},
-  draft: null, draftErr: '', qosDraft: null, sform: null, history: null, histRule: '', histDays: 30, histMetric: 'time', diag: null, busy: false,
+  draft: null, draftErr: '', qosDraft: null, sform: null, history: null, histRule: '', histDays: 30, histMetric: 'time', journal: null, jrFilter: '', diag: null, busy: false,
   login: '', started: false,
 };
 const DAYS = [['mon', 'Пн'], ['tue', 'Вт'], ['wed', 'Ср'], ['thu', 'Чт'], ['fri', 'Пт'], ['sat', 'Сб'], ['sun', 'Вс']];
@@ -239,6 +239,7 @@ function setTab(tab) {
   render();
   if (tab === 'history') loadHistory();
   if (tab === 'traffic') loadTraffic();
+  if (tab === 'journal') loadJournal();
   if (tab === 'about' && !S.system) {
     api('GET', '/api/system').then(x => { S.system = x; if (S.tab === 'about') render(); }).catch(() => {});
   }
@@ -254,7 +255,7 @@ function render() {
   const view = document.getElementById('view');
   if (!S.status || !S.cfg || S.removed) return;
   const y = window.scrollY;
-  const fn = { today: viewToday, rules: viewRules, groups: viewGroups, history: viewHistory, traffic: viewTraffic, settings: viewSettings, about: viewAbout }[S.tab];
+  const fn = { today: viewToday, rules: viewRules, groups: viewGroups, history: viewHistory, traffic: viewTraffic, journal: viewJournal, settings: viewSettings, about: viewAbout }[S.tab];
   // the cards of «Сегодня» flow into two columns on wide screens (style.css); the other pages take the whole
   // width, as the panel's pages
   view.dataset.tab = S.tab;
@@ -946,6 +947,96 @@ function viewHistory() {
   ];
 }
 
+// ---------- Journal ----------
+// why a rule or a schedule entry stopped acting (store.Cause*)
+const RULE_CAUSE = {
+  paused: 'Пауза или сервис выключен', disabled: 'Правило выключено', deleted: 'Правило удалено',
+  unblock: 'Разблокировано на сегодня', day: 'Начались новые сутки', window: 'Начался разрешённый интервал',
+  limit: 'Лимит увеличен', cancel: 'Ручная блокировка отменена', changed: 'Настройки правила изменены',
+};
+const QOS_CAUSE = {
+  paused: 'Пауза или сервис выключен', disabled: 'Расписание выключено', deleted: 'Расписание удалено', window: 'Интервал расписания закончился',
+};
+
+async function loadJournal() {
+  try { S.journal = await api('GET', '/api/journal'); } catch (e) { if (e.status !== 401) toast(e.message, true); }
+  if (S.tab === 'journal') render();
+}
+
+function fmtClock(unix) { return new Date(unix * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }); }
+function localDate(unix) {
+  const d = new Date(unix * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+// lasted: "действовало 2 ч 15 мин, с 21:00" (with the date when it began on an earlier day)
+function lasted(e) {
+  if (!e.since) return '';
+  const d = localDate(e.since);
+  return `действовало ${fmtMin((e.at - e.since) / 60)}, с ${fmtClock(e.since)}` + (d !== localDate(e.at) ? ' ' + fmtDate(d) : '');
+}
+
+// journalEvent: the status chip and the explanation lines of one entry
+function journalEvent(e) {
+  if (e.kind === 'qos') {
+    if (e.event === 'off') return [h('span', { class: 'chip status good' }, 'Прежний приоритет'), QOS_CAUSE[e.cause] || '', lasted(e)];
+    return [h('span', { class: 'chip status warn' }, 'Приоритет ' + qosPrio(e.priority)),
+      e.event === 'change' ? 'Было: ' + qosPrio(e.prev_priority) : 'Начался интервал расписания'];
+  }
+  const throttle = e.action === 'throttle';
+  if (e.event === 'off') return [h('span', { class: 'chip status good' }, throttle ? 'Скорость восстановлена' : 'Разблокировано'), RULE_CAUSE[e.cause] || '', lasted(e)];
+  const chip = throttle ? h('span', { class: 'chip status warn' }, 'Замедлено') : h('span', { class: 'chip status bad' }, 'Заблокировано');
+  const why = e.event === 'change' ? `${REASON[e.prev] || e.prev} → ${REASON[e.reason] || e.reason}` : REASON[e.reason] || e.reason;
+  return [chip, why, throttle && e.throttle_kbps ? 'скорость ' + throttleText(e.throttle_kbps) : ''];
+}
+
+function viewJournal() {
+  const days = S.journal ? S.journal.days : 7;
+  const head = [
+    h('div', { class: 'page-head' }, h('h1', {}, 'Журнал')),
+    h('p', { class: 'page-desc' }, `Когда срабатывали правила и расписания приоритетов за последние ${days} дней: что было заблокировано или замедлено, почему и когда снято. Более старые записи удаляются.`),
+  ];
+  if (!S.journal) return [head, h('div', { class: 'spacer' }, 'Загрузка…')];
+  const entries = S.journal.entries;
+  // a rule removed from the settings keeps the name it had
+  const names = new Map(S.cfg.rules.map(r => [r.id, r.name]));
+  for (const e of entries) if (e.kind === 'rule' && !names.has(e.rule)) names.set(e.rule, e.name + ' (удалено)');
+  const opts = [['', 'Все записи'], ...[...names].map(([id, name]) => ['rule:' + id, name])];
+  if ((S.cfg.qos || []).length || entries.some(e => e.kind === 'qos')) opts.push(['qos', 'Приоритеты IntelliQoS']);
+  if (!opts.some(([v]) => v === S.jrFilter)) S.jrFilter = '';
+  const controls = h('div', { class: 'field-row filters' },
+    field('Показать', h('select', { onchange: e => { S.jrFilter = e.target.value; render(); } },
+      opts.map(([v, t]) => h('option', { value: v, selected: v === S.jrFilter ? 'selected' : null }, t)))));
+  const shown = entries.filter(e => !S.jrFilter || (S.jrFilter === 'qos' ? e.kind === 'qos' : e.kind === 'rule' && 'rule:' + e.rule === S.jrFilter));
+  if (!shown.length) {
+    return [head, controls, h('div', { class: 'spacer' }, entries.length ? 'Для выбранного записей нет' : 'Записей пока нет: правила и расписания ещё не срабатывали')];
+  }
+
+  const event = e => {
+    const [chip, ...notes] = journalEvent(e);
+    return [chip, h('span', { class: 'subline' }, notes.filter(Boolean).join(' · ')),
+      e.dry_run ? h('span', { class: 'subline warnline' }, 'Режим наблюдения: на роутере не применялось') : null];
+  };
+  const rows = [];
+  let day = '';
+  for (const e of shown) {
+    const d = localDate(e.at);
+    if (d !== day) {
+      day = d;
+      rows.push(h('tr', { class: 'dayrow' }, h('td', { colspan: 3 }, fmtDate(d))));
+    }
+    const name = e.kind === 'qos' ? (QOS_CAT[e.category] || [e.category])[0] : names.get(e.rule) || e.name;
+    const where = e.kind === 'qos' ? 'приоритет IntelliQoS, вся сеть' : groupName(e.group);
+    rows.push(h('tr', {},
+      h('td', { class: 'nowrap jr-time' }, fmtClock(e.at)),
+      h('td', {}, name, h('span', { class: 'subline' }, where), h('div', { class: 'show-sm jr-event' }, event(e))),
+      h('td', { class: 'hide-sm' }, h('div', { class: 'jr-event' }, event(e)))));
+  }
+  return [head, controls, h('table', { class: 'journal' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Время'), h('th', {}, 'Правило'), h('th', { class: 'hide-sm' }, 'Событие'))),
+    h('tbody', {}, rows))];
+}
+
+
 // Axes of the history chart: nice top value, grid step and tick label.
 const MINUTES_AXIS = {
   fmt: fmtMin, label: 'Минуты по дням',
@@ -1550,6 +1641,7 @@ function viewAbout() {
         feature('Приоритеты по расписанию', '— в рабочие часы видео получает низкий приоритет IntelliQoS во всей сети.'),
         feature('Ручное управление на сегодня:', '+15/30/60 минут, +500 МБ/1 ГБ, заблокировать или разрешить до конца дня, пауза.'),
         feature('История и трафик:', 'минуты и трафик по дням за срок до 90 дней, трафик по устройствам, приложениям и категориям.'),
+        feature('Журнал:', 'когда за последние 7 дней срабатывали правила и расписания приоритетов, почему и когда сняты.'),
         feature('Режим наблюдения:', 'сначала только считает и показывает, что сделал бы, и лишь потом блокирует.'))),
     settingsBlock('Как это работает', 'Раз в 5 минут appquota читает поминутную статистику службы классификации трафика роутера (NTCE). '
       + 'Минута засчитывается, если приложение передало за неё больше порога (по умолчанию 512 КБ): фоновые запросы лимит не тратят. '
@@ -1702,11 +1794,13 @@ async function start() {
     return;
   }
   const t = location.hash.slice(1);
-  setTab(['today', 'rules', 'groups', 'history', 'traffic', 'settings', 'about'].includes(t) ? t : S.tab);
+  setTab(['today', 'rules', 'groups', 'history', 'traffic', 'journal', 'settings', 'about'].includes(t) ? t : S.tab);
   if (S.started) return;
   S.started = true;
   setInterval(() => {
-    if (document.hidden || signedOut() || S.tab !== 'today') return;
+    if (document.hidden || signedOut()) return;
+    if (S.tab === 'journal') { loadJournal(); return; }
+    if (S.tab !== 'today') return;
     loadStatus().then(render).catch(e => { if (e.status !== 401) toast(e.message, true); });
   }, 30000);
   // traffic: the 3-minute view moves every few seconds, the others once a minute
@@ -1718,6 +1812,7 @@ async function start() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || signedOut()) return;
     if (S.tab === 'traffic') { loadTraffic(); return; }
+    if (S.tab === 'journal') { loadJournal(); return; }
     if (S.tab !== 'today') return;
     loadStatus().then(render).catch(e => { if (e.status !== 401) toast(e.message, true); });
   });

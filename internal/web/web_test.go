@@ -72,6 +72,11 @@ func (f *fakeCtl) History(days int) (service.History, error) {
 	return service.History{Days: []store.DayRecord{}}, nil
 }
 
+func (f *fakeCtl) Journal() service.Journal {
+	return service.Journal{Days: store.JournalDays, Entries: []store.JournalEntry{
+		{At: 1764565200, Kind: store.JournalRule, Event: store.JournalOn, Rule: "youtube", Name: "<b>YT</b>", Reason: "limit"}}}
+}
+
 func (f *fakeCtl) Traffic(ctx context.Context, q service.TrafficQuery) (service.Traffic, error) {
 	f.trafficQ = q
 	if q.Range == "2h" {
@@ -345,6 +350,14 @@ func TestQueryParamsAreClamped(t *testing.T) {
 	do(h, http.MethodGet, "/api/history?days=abc", "", false)
 	if f.histDays != 30 {
 		t.Errorf("history days = %d, want default 30", f.histDays)
+	}
+}
+
+func TestJournalIsJSONEscaped(t *testing.T) {
+	rec := do(signedIn(t, &fakeCtl{st: healthy()}), http.MethodGet, "/api/journal", "", false)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<b>") || !strings.Contains(rec.Body.String(), `"days":7`) ||
+		!strings.Contains(rec.Body.String(), `"event":"on"`) {
+		t.Errorf("code=%d body=%s", rec.Code, rec.Body)
 	}
 }
 

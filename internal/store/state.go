@@ -34,6 +34,12 @@ type State struct {
 	// QoS is the IntelliQoS order appquota has set, recorded like Shapes. The priorities are a permutation
 	// (setting one swaps two groupsets), so the whole order is owned and put back at once.
 	QoS *QoSLease `json:"qos_order,omitempty"`
+
+	// Journal is what rules and IntelliQoS schedule entries did over the last JournalDays, oldest first.
+	Journal []JournalEntry `json:"journal,omitempty"`
+	// FiredRules (rule id) and FiredQoS (groupset) are what is in force as last journaled.
+	FiredRules map[string]Firing `json:"fired_rules,omitempty"`
+	FiredQoS   map[string]Firing `json:"fired_qos,omitempty"`
 }
 
 // QoSLease is the IntelliQoS order (groupsets, first served first) appquota set and the owner's order.
@@ -99,7 +105,8 @@ func (i Interval) Contains(m usage.Minute) bool { return m >= i.From && (i.To ==
 // NewState returns an empty state.
 func NewState() *State {
 	return &State{Version: 1, Ledger: usage.NewLedger(), Seen: map[string]map[string]int64{},
-		Overrides: map[string]Overrides{}, Blocks: map[string][]Interval{}, Shapes: map[string]ShapeLease{}}
+		Overrides: map[string]Overrides{}, Blocks: map[string][]Interval{}, Shapes: map[string]ShapeLease{},
+		FiredRules: map[string]Firing{}, FiredQoS: map[string]Firing{}}
 }
 
 // LoadState reads the state; a missing file yields a fresh state. A corrupt file is an error:
@@ -130,6 +137,12 @@ func LoadState(path string) (*State, error) {
 	}
 	if st.Shapes == nil {
 		st.Shapes = map[string]ShapeLease{}
+	}
+	if st.FiredRules == nil {
+		st.FiredRules = map[string]Firing{}
+	}
+	if st.FiredQoS == nil {
+		st.FiredQoS = map[string]Firing{}
 	}
 	return st, nil
 }

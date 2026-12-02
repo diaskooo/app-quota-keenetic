@@ -59,7 +59,7 @@ func signedIn(t *testing.T, c Controller) http.Handler {
 
 func TestAPIRequiresSession(t *testing.T) {
 	h := NewHandler(&fakeCtl{st: healthy()}, testNow)
-	for _, p := range []string{"/api/status", "/api/config", "/api/hosts", "/api/session", "/api/nope", "/api/../api/status"} {
+	for _, p := range []string{"/api/status", "/api/config", "/api/hosts", "/api/journal", "/api/session", "/api/nope", "/api/../api/status"} {
 		if rec := do(h, http.MethodGet, p, "", false); rec.Code != http.StatusUnauthorized {
 			t.Errorf("GET %s without session: code = %d, want 401", p, rec.Code)
 		}

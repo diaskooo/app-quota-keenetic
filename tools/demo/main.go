@@ -450,6 +450,65 @@ var pairs = []struct {
 	{laptop, 6, 6e6}, {laptop, 5, 5e5}, {tv, 4, 1.4e7}, {guest, 0, 2e6},
 }
 
+// Journal is a made-up week of a typical schedule: windows open and close, limits run out, the IntelliQoS
+// window comes and goes, and once a bonus lifts a block.
+func (d *demo) Journal() service.Journal {
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	rule := func(id string) store.Rule {
+		for _, r := range d.cfg.Rules {
+			if r.ID == id {
+				return r
+			}
+		}
+		return store.Rule{ID: id}
+	}
+	var all []store.JournalEntry
+	at := func(day time.Time, hm string) int64 {
+		t, _ := time.ParseInLocation("2006-01-02 15:04", day.Format("2006-01-02")+" "+hm, day.Location())
+		return t.Unix()
+	}
+	ruleEntry := func(t int64, id, event, reason, prev, cause string, since int64) {
+		r := rule(id)
+		e := store.JournalEntry{At: t, Kind: store.JournalRule, Event: event, Rule: id, Name: r.Name, Group: r.Group,
+			Action: store.ActionBlock, Reason: reason, Prev: prev, Cause: cause, Since: since}
+		if r.Throttles() {
+			e.Action, e.Throttle = store.ActionThrottle, r.Throttle
+		}
+		all = append(all, e)
+	}
+	for i := store.JournalDays; i >= 0; i-- {
+		day, prev := today.AddDate(0, 0, -i), today.AddDate(0, 0, -i-1)
+		k := float64(i)
+		ruleEntry(at(day, "00:00"), "social", store.JournalOff, "", "limit", store.CauseDay, at(prev, "17:20"))
+		ruleEntry(at(day, "00:00"), "tiktok", store.JournalOff, "", "limit", store.CauseDay, at(prev, "19:40"))
+		ruleEntry(at(day, "07:00"), "youtube", store.JournalOff, "", "window", store.CauseWindow, at(prev, "22:00"))
+		all = append(all, store.JournalEntry{At: at(day, "09:00"), Kind: store.JournalQoS, Event: store.JournalOn, Category: "streaming", Priority: 7})
+		ruleEntry(at(day, "15:00"), "games", store.JournalOff, "", "window", store.CauseWindow, at(prev, "21:00"))
+		gamesOn := at(day, "16:00") + int64(wave(3, i)*3000)
+		ruleEntry(gamesOn, "games", store.JournalOn, "limit", "", "", 0)
+		ruleEntry(at(day, "17:20")+int64(wave(5, i)*1200), "social", store.JournalOn, "limit", "", "", 0)
+		all = append(all, store.JournalEntry{At: at(day, "18:00"), Kind: store.JournalQoS, Event: store.JournalOff, PrevPrio: 7,
+			Category: "streaming", Cause: store.CauseWindow, Since: at(day, "09:00")})
+		ruleEntry(at(day, "19:40"), "tiktok", store.JournalOn, "limit", "", "", 0)
+		if math.Mod(k, 3) == 1 { // a bonus: 15 more minutes
+			ruleEntry(at(day, "19:52"), "tiktok", store.JournalOff, "", "limit", store.CauseLimit, at(day, "19:40"))
+			ruleEntry(at(day, "20:07"), "tiktok", store.JournalOn, "limit", "", "", 0)
+		}
+		ruleEntry(at(day, "21:00"), "games", store.JournalChange, "window", "limit", "", 0)
+		ruleEntry(at(day, "22:00"), "youtube", store.JournalOn, "window", "", "", 0)
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].At < all[j].At })
+	cutoff := now.Unix() - store.JournalDays*24*3600
+	out := []store.JournalEntry{}
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].At <= now.Unix() && all[i].At >= cutoff {
+			out = append(out, all[i])
+		}
+	}
+	return service.Journal{Days: store.JournalDays, Entries: out}
+}
+
 func (d *demo) Traffic(_ context.Context, q service.TrafficQuery) (service.Traffic, error) {
 	steps := map[string][2]int{"3m": {3, 60}, "1h": {60, 60}, "3h": {180, 60}, "1d": {1350, 64}}
 	sp, ok := steps[q.Range]
