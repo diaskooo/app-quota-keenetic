@@ -369,6 +369,31 @@ func TestServesUIWithCSP(t *testing.T) {
 	}
 }
 
+// The stylesheet's fonts exist, are served as woff2, cached for good and kept for offline start.
+func TestServesFonts(t *testing.T) {
+	h := signedIn(t, &fakeCtl{st: healthy()})
+	css := do(h, http.MethodGet, "/style.css", "", false).Body.String()
+	fonts := regexp.MustCompile(`url\((fonts/[^)]+\.woff2)\)`).FindAllStringSubmatch(css, -1)
+	if len(fonts) == 0 {
+		t.Fatal("style.css references no fonts")
+	}
+	for _, m := range fonts {
+		rec := do(h, http.MethodGet, "/"+m[1], "", false)
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" || !strings.HasPrefix(rec.Body.String(), "wOF2") {
+			t.Errorf("%s: code = %d, type = %q", m[1], rec.Code, rec.Header().Get("Content-Type"))
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+			t.Errorf("%s: Cache-Control = %q, want immutable", m[1], cc)
+		}
+	}
+	if cc := do(h, http.MethodGet, "/style.css", "", false).Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("style.css: Cache-Control = %q, want no-store", cc)
+	}
+	if !strings.Contains(do(h, http.MethodGet, "/sw.js", "", false).Body.String(), "'"+fonts[0][1]+"'") {
+		t.Errorf("sw.js does not cache %s for offline start", fonts[0][1])
+	}
+}
+
 func TestInstallableAsPWA(t *testing.T) {
 	h := signedIn(t, &fakeCtl{st: healthy()})
 
@@ -416,7 +441,7 @@ func TestInstallableAsPWA(t *testing.T) {
 		t.Errorf("sw.js: version not stamped:\n%s", body)
 	}
 	// the worker caches the shell for offline start: every file it lists must exist
-	list := regexp.MustCompile(`const SHELL = \[(.*)\]`).FindStringSubmatch(body)
+	list := regexp.MustCompile(`(?s)const SHELL = \[(.*?)\];`).FindStringSubmatch(body)
 	if list == nil {
 		t.Fatal("sw.js: SHELL list not found")
 	}

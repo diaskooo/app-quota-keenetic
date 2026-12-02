@@ -282,6 +282,13 @@ func NewHandler(c Controller, now func() time.Time) http.Handler {
 				http.Redirect(w, r, "/", http.StatusFound)
 				return
 			}
+			if strings.HasPrefix(name, "fonts/") {
+				// fonts never change under the same name: no point fetching ~60 KB again on every page load
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				if strings.HasSuffix(name, ".woff2") {
+					w.Header().Set("Content-Type", "font/woff2") // not in Go's built-in MIME table
+				}
+			}
 		}
 		files.ServeHTTP(w, r)
 	})
