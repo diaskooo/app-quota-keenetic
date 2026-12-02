@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/diaskooo/app-quota-keenetic/internal/router"
 )
 
 const validConfig = `{
@@ -83,6 +85,21 @@ func TestParseConfigRejects(t *testing.T) {
 			s = strings.Replace(s, `"limit_min": {"weekday": 120, "weekend": 120},`, ``, 1)
 			return strings.Replace(s, `"windows": [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "07:00", "to": "22:00"}]`, `"windows": []`, 1)
 		}, "правило ничего не ограничивает"},
+		{"unknown action", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "action": "slow",`, 1)
+		}, `неизвестное действие "slow"`},
+		{"throttle without speed", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "action": "throttle",`, 1)
+		}, "нужна скорость throttle_kbps"},
+		{"throttle too slow", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "action": "throttle", "throttle_kbps": {"down": 32},`, 1)
+		}, "throttle_kbps.down должно быть от 64 до 100000"},
+		{"throttle upload too fast", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "action": "throttle", "throttle_kbps": {"down": 1024, "up": 200000},`, 1)
+		}, "throttle_kbps.up должно быть 0"},
+		{"speed on a blocking rule", func(s string) string {
+			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "throttle_kbps": {"down": 1024},`, 1)
+		}, `throttle_kbps задаётся только для action "throttle"`},
 		{"bad target kind", func(s string) string {
 			return strings.Replace(s, `"kind": "application", "id": 28`, `"kind": "app", "id": 28`, 1)
 		}, `неизвестный тип цели "app"`},
@@ -201,5 +218,19 @@ func TestSaveConfigAtomicAndKeepsOldOnInvalid(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	if len(entries) != 1 {
 		t.Errorf("temp files left behind: %v", entries)
+	}
+}
+
+func TestParseConfigThrottleAlways(t *testing.T) {
+	// a throttle rule without limits and windows slows the devices down all the time
+	cfg := strings.Replace(validConfig, `"limit_min": {"weekday": 120, "weekend": 120},`, `"action": "throttle", "throttle_kbps": {"down": 2048, "up": 512},`, 1)
+	cfg = strings.Replace(cfg, `"windows": [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "07:00", "to": "22:00"}]`, `"windows": []`, 1)
+	c, err := ParseConfig([]byte(cfg))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	r := c.Rules[0]
+	if !r.Throttles() || r.Throttle.Shape() != (router.Shape{Rate: 2048, Upstream: 512}) {
+		t.Errorf("rule: %+v", r)
 	}
 }

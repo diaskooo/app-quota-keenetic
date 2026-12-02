@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -521,8 +523,9 @@ func (s *Service) managedHostsLocked() map[string]bool {
 	return hosts
 }
 
-// enforceLocked computes the desired blocks and applies the minimal router changes: each blocked host gets its
-// managed profile aq_<mac> as an additional filter profile; the host's own profiles are never touched.
+// enforceLocked computes the desired blocks and speed limits and applies the minimal router changes: each
+// blocked host gets its managed profile aq_<mac> as an additional filter profile (the host's own profiles are
+// never touched); each host of a throttle rule in force gets a speed limit under a lease (enforce.PlanShapes).
 // In dry-run it only reports what it would do.
 func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.State) {
 	decisions := s.decisionsLocked(now)
@@ -530,11 +533,18 @@ func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.St
 	for mac := range s.managedHostsLocked() {
 		desired[mac] = enforce.Want{}
 	}
+	shapes := map[string]router.Shape{}
 	for _, r := range s.cfg.Rules {
 		if !decisions[r.ID].Blocked || !r.Enabled {
 			continue
 		}
 		g, _ := s.cfg.GroupByID(r.Group)
+		if r.Throttles() {
+			for _, mac := range g.Hosts {
+				shapes[mac] = slowest(shapes[mac], r.Throttle.Shape())
+			}
+			continue
+		}
 		for _, mac := range g.Hosts {
 			w := desired[mac]
 			for _, t := range r.Targets {
@@ -549,43 +559,135 @@ func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.St
 	}
 
 	cmds := enforce.Plan(rs.Filter, desired)
+	shapeCmds, leases := enforce.PlanShapes(rs.Shapes, shapes, s.st.Shapes)
 	if s.mode != ModeRun {
-		s.status.Pending = cmds
-		s.recordBlocksLocked(now, decisions, false)
+		s.status.Pending = append(cmds, shapeCmds...)
+		s.recordBlocksLocked(now, decisions, func(store.Rule) bool { return false })
 		return
 	}
 	s.status.Pending = nil
 	s.status.EnforceError = ""
-	ok := true
-	if len(cmds) > 0 {
-		res, err := s.r.Exec(ctx, append(cmds, "system configuration save"))
-		if err == nil {
-			err = firstExecError(res)
+	profilesOK, shapesOK := s.applyLocked(ctx, cmds, shapeCmds, leases)
+	// a router without the traffic shaper must not stop the accounting of blocking rules, and vice versa
+	s.recordBlocksLocked(now, decisions, func(r store.Rule) bool {
+		if r.Throttles() {
+			return shapesOK
 		}
+		return profilesOK
+	})
+}
+
+// slowest is the stricter of two speed limits in each direction (zero Shape = none yet).
+func slowest(a, b router.Shape) router.Shape {
+	if a.Rate == 0 {
+		return b
+	}
+	return router.Shape{Rate: min(a.Rate, b.Rate), Upstream: min(a.Up(), b.Up())}.Normalize()
+}
+
+// applyLocked sends profile and speed-limit commands in one batch with a configuration save; leases are the
+// speed-limit leases to hold once the commands succeed. Before speed-limit commands are sent the leases they
+// touch are saved as pending: if the process dies right after the command, the next start still knows the
+// limit is appquota's and what to put back. It reports separately whether the profiles and the speed limits
+// were applied (and saved on the router).
+func (s *Service) applyLocked(ctx context.Context, cmds, shapeCmds []string, leases map[string]store.ShapeLease) (profilesOK, shapesOK bool) {
+	var problems []string
+	shapesOK = true
+	if len(shapeCmds) > 0 {
+		pre := pendingLeases(s.st.Shapes, leases, shapeCmds)
+		if !maps.Equal(pre, s.st.Shapes) {
+			s.st.Shapes = pre
+			s.dirty = true
+			if err := s.saveLocked(); err != nil {
+				// without a saved lease a limit set now could later be taken for the owner's own
+				problems = append(problems, fmt.Sprintf("лимиты скорости не изменены: состояние не сохранено: %v", err))
+				shapeCmds, shapesOK = nil, false
+			}
+		}
+	} else if !maps.Equal(leases, s.st.Shapes) {
+		s.st.Shapes = leases // leases dropped without commands: the owner changed the limit
+		s.dirty = true
+	}
+	all := append(append([]string(nil), cmds...), shapeCmds...)
+	profilesOK = true
+	if len(all) > 0 {
+		res, err := s.r.Exec(ctx, append(all, "system configuration save"))
 		if err != nil {
-			ok = false
-			s.status.EnforceError = fmt.Sprintf("изменение профилей: %v", err)
-			s.log.Printf("изменение профилей: %v", err)
+			problems = append(problems, err.Error())
+			profilesOK, shapesOK = false, false
 		} else {
-			s.log.Printf("профили обновлены: %d команд", len(cmds))
+			saveErr := firstExecError(res[len(all):])
+			if err := firstExecError(res[:len(cmds)]); err != nil || saveErr != nil {
+				profilesOK = false
+			}
+			if err := firstExecError(res[len(cmds):len(all)]); err != nil || saveErr != nil {
+				shapesOK = false
+			}
+			for _, e := range []error{firstExecError(res[:len(all)]), saveErr} {
+				if e != nil {
+					problems = append(problems, e.Error())
+				}
+			}
+			if len(shapeCmds) > 0 && shapesOK {
+				s.st.Shapes = leases
+				s.dirty = true
+			}
+			if len(problems) == 0 {
+				s.log.Printf("настройки роутера обновлены: %d команд", len(all))
+			}
 		}
 	}
-	s.recordBlocksLocked(now, decisions, ok)
+	if len(problems) > 0 {
+		s.status.EnforceError = "изменение настроек роутера: " + strings.Join(problems, "; ")
+		s.log.Print(s.status.EnforceError)
+	}
+	return profilesOK, shapesOK
+}
+
+// pendingLeases are the leases to save before speed-limit commands: leases of hosts the commands touch are
+// marked pending (with the new Set when it changes); the rest are as PlanShapes left them.
+func pendingLeases(old, next map[string]store.ShapeLease, cmds []string) map[string]store.ShapeLease {
+	touched := map[string]bool{}
+	for _, c := range cmds {
+		f := strings.Fields(c)
+		for i := 0; i+1 < len(f); i++ {
+			if f[i] == "host" {
+				touched[f[i+1]] = true
+			}
+		}
+	}
+	out := map[string]store.ShapeLease{}
+	for mac, l := range next {
+		out[mac] = l
+	}
+	for mac := range touched {
+		l, ok := next[mac]
+		if !ok {
+			if l, ok = old[mac]; !ok {
+				continue
+			}
+		}
+		l.Pending = true
+		out[mac] = l
+	}
+	return out
 }
 
 // recordBlocksLocked tracks when each rule was actually blocked, so minutes during a block are not
 // counted (the router keeps seeing dropped retries). In dry-run nothing is blocked.
-func (s *Service) recordBlocksLocked(now time.Time, decisions map[string]policy.Decision, applied bool) {
+// applied tells whether the router holds what the rule's decision asks for.
+func (s *Service) recordBlocksLocked(now time.Time, decisions map[string]policy.Decision, applied func(store.Rule) bool) {
 	m := usage.Minute(now.Unix() / 60)
 	for _, r := range s.cfg.Rules {
 		ivs := s.st.Blocks[r.ID]
 		open := len(ivs) > 0 && ivs[len(ivs)-1].To == 0
-		blocked := decisions[r.ID].Blocked && applied && s.mode == ModeRun
+		ok := applied(r)
+		blocked := decisions[r.ID].Blocked && ok && s.mode == ModeRun
 		switch {
 		case blocked && !open:
 			s.st.Blocks[r.ID] = append(ivs, store.Interval{From: m})
 			s.dirty = true
-		case !blocked && open && (applied || s.mode != ModeRun):
+		case !blocked && open && (ok || s.mode != ModeRun):
 			ivs[len(ivs)-1].To = m
 			s.dirty = true
 		}
@@ -659,8 +761,8 @@ func (s *Service) SetPaused(p bool) {
 	s.dirty = true
 }
 
-// Uninstall removes every managed profile (also leftovers found on the router) and stops blocking. The hosts'
-// own profiles were never changed, so nothing else needs restoring. Idempotent.
+// Uninstall removes every managed profile (also leftovers found on the router), puts back the hosts' own speed
+// limits where appquota set its own, and stops enforcing. The hosts' own profiles were never changed. Idempotent.
 func (s *Service) Uninstall(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
 	defer cancel()
@@ -676,16 +778,15 @@ func (s *Service) Uninstall(ctx context.Context) error {
 		return fmt.Errorf("состояние роутера: %w", err)
 	}
 	cmds := enforce.Plan(rs.Filter, nil)
-	if len(cmds) > 0 {
-		res, err := s.r.Exec(ctx, append(cmds, "system configuration save"))
-		if err == nil {
-			err = firstExecError(res)
-		}
-		if err != nil {
-			return fmt.Errorf("удаление профилей: %w", err)
-		}
+	shapeCmds, leases := enforce.PlanShapes(rs.Shapes, nil, s.st.Shapes)
+	s.status.EnforceError = ""
+	if profilesOK, shapesOK := s.applyLocked(ctx, cmds, shapeCmds, leases); !profilesOK || !shapesOK {
+		return fmt.Errorf("удаление профилей и лимитов скорости: %s", s.status.EnforceError)
 	}
-	s.log.Printf("удаление: профили appquota удалены (%d команд)", len(cmds))
+	if err := s.saveLocked(); err != nil {
+		return fmt.Errorf("сохранение состояния: %w", err)
+	}
+	s.log.Printf("удаление: профили appquota удалены, лимиты скорости возвращены (%d команд)", len(cmds)+len(shapeCmds))
 	return nil
 }
 
@@ -753,6 +854,9 @@ type RuleStatus struct {
 	InWindow        bool            `json:"in_window"`
 	Overrides       store.Overrides `json:"overrides"`
 	Hosts           []HostStatus    `json:"hosts"`
+	// Action is "block" or "throttle"; for "throttle" Blocked means the devices are slowed down to Throttle.
+	Action   string          `json:"action"`
+	Throttle *store.Throttle `json:"throttle_kbps,omitempty"`
 }
 
 // HostStatus is one device's share of a rule's usage today.
@@ -783,7 +887,10 @@ func (s *Service) updateStatusLocked(now time.Time) {
 			HasTimeLimit: d.HasTimeLimit, HasTrafficLimit: d.HasTrafficLimit,
 			LimitBytes: d.LimitBytes, UsedBytes: d.UsedBytes, RemainingBytes: d.RemainingBytes,
 			Blocked: d.Blocked, Reason: d.Reason, InWindow: d.InWindow,
-			Overrides: s.st.Overrides[r.ID].For(date)}
+			Overrides: s.st.Overrides[r.ID].For(date), Action: store.ActionBlock}
+		if r.Throttles() {
+			rs.Action, rs.Throttle = store.ActionThrottle, r.Throttle
+		}
 		if g, ok := s.cfg.GroupByID(r.Group); ok {
 			by := s.st.Ledger.UsedByHost(r.ID, start, end)
 			bytes := s.st.Ledger.UsedBytesByHost(r.ID, start, end)

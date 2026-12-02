@@ -8,7 +8,7 @@ import (
 	"github.com/diaskooo/app-quota-keenetic/internal/store"
 )
 
-// Reason explains why a rule's targets are blocked.
+// Reason explains why a rule is in force: its targets blocked or, for action "throttle", its devices slowed down.
 type Reason string
 
 const (
@@ -17,6 +17,7 @@ const (
 	ReasonTraffic Reason = "traffic" // daily traffic quota used up
 	ReasonWindow  Reason = "window"  // outside allowed time windows
 	ReasonManual  Reason = "manual"  // "block now" from the UI
+	ReasonAlways  Reason = "always"  // throttle rule without limits and windows: slowed down all the time
 )
 
 // Overrides are the parent's manual actions for one day (persisted by store).
@@ -30,6 +31,7 @@ type Usage struct {
 
 // Decision is the evaluated state of a rule right now. Limits include today's bonus; the time or traffic
 // fields are meaningful only when the rule has that limit (HasTimeLimit, HasTrafficLimit).
+// Blocked means the rule is in force: for action "throttle" the devices are slowed down, not blocked.
 type Decision struct {
 	Blocked         bool   `json:"blocked"`
 	Reason          Reason `json:"reason,omitempty"`
@@ -64,7 +66,8 @@ func TrafficLimitFor(r store.Rule, day time.Weekday) (int64, bool) {
 }
 
 // Evaluate decides whether the rule's targets must be blocked at local time now.
-// Precedence: service paused / rule disabled > unblock today > block now > time quota > traffic quota > window.
+// Precedence: service paused / rule disabled > unblock today > block now > time quota > traffic quota >
+// always (throttle rule without limits and windows) > window.
 func Evaluate(r store.Rule, u Usage, ov Overrides, now time.Time, paused bool) Decision {
 	d := Decision{Used: u.Minutes, UsedBytes: u.Bytes, InWindow: InWindows(r.Windows, now)}
 	if limit, ok := LimitFor(r, now.Weekday()); ok {
@@ -86,6 +89,8 @@ func Evaluate(r store.Rule, u Usage, ov Overrides, now time.Time, paused bool) D
 		d.Blocked, d.Reason = true, ReasonLimit
 	case d.HasTrafficLimit && u.Bytes >= d.LimitBytes:
 		d.Blocked, d.Reason = true, ReasonTraffic
+	case r.Throttles() && !d.HasTimeLimit && !d.HasTrafficLimit && len(r.Windows) == 0:
+		d.Blocked, d.Reason = true, ReasonAlways
 	case !d.InWindow:
 		d.Blocked, d.Reason = true, ReasonWindow
 	}

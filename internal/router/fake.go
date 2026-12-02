@@ -10,7 +10,7 @@ import (
 
 // Fake is an in-memory Router for tests. Data maps a (MAC, target, detail) to the points to return;
 // a query without data comes back as Missing. Fail makes the listed queries return an error.
-// Exec interprets the filter/service commands the service issues and applies them to St, so a following
+// Exec interprets the filter/speed-limit/service commands the service issues and applies them to St, so a following
 // State call sees the result — like the real router.
 type Fake struct {
 	mu      sync.Mutex
@@ -39,7 +39,8 @@ type Fake struct {
 func NewFake() *Fake {
 	return &Fake{
 		Data: map[Query][]Point{}, Fail: map[Query]error{}, FailCmd: map[string]error{},
-		St: State{Filter: FilterConfig{Profiles: map[string]*Profile{}, Hosts: map[string][]string{}, Interfaces: map[string]string{}}},
+		St: State{Filter: FilterConfig{Profiles: map[string]*Profile{}, Hosts: map[string][]string{}, Interfaces: map[string]string{}},
+			Shapes: map[string]Shape{}},
 	}
 }
 
@@ -49,6 +50,7 @@ func (f *Fake) State(ctx context.Context) (State, error) {
 	defer f.mu.Unlock()
 	st := f.St
 	st.Filter = f.St.Filter.Clone()
+	st.Shapes = CloneShapes(f.St.Shapes)
 	return st, f.StErr
 }
 
@@ -95,6 +97,13 @@ func (f *Fake) Exec(ctx context.Context, cmds []string) ([]ExecResult, error) {
 			continue
 		case "service ntce":
 			f.St.NTCE.ServiceEnabled = true
+			continue
+		}
+		if IsShapeCommand(c) {
+			if f.St.Shapes == nil {
+				f.St.Shapes = map[string]Shape{}
+			}
+			out[i].Err = ApplyShapeCommand(f.St.Shapes, c)
 			continue
 		}
 		if err := ApplyFilterCommand(&f.St.Filter, c); err != nil {

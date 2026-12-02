@@ -91,7 +91,29 @@ type Rule struct {
 	LimitMin       *Limits  `json:"limit_min,omitempty"`       // nil = no time limit
 	LimitMB        *Limits  `json:"limit_mb,omitempty"`        // nil = no traffic limit
 	Windows        []Window `json:"windows,omitempty"`         // empty = allowed all day
+	// Action is what happens while the rule is in force (a limit used up, outside the windows, "block now"):
+	// block the targets (default) or slow down the devices of the group as a whole.
+	Action   string    `json:"action,omitempty"`
+	Throttle *Throttle `json:"throttle_kbps,omitempty"` // speed of the devices for action "throttle"
 }
+
+// Rule actions.
+const (
+	ActionBlock    = "block"
+	ActionThrottle = "throttle"
+)
+
+// Throttles reports whether the rule slows the devices down instead of blocking its targets.
+func (r Rule) Throttles() bool { return r.Action == ActionThrottle }
+
+// Throttle is a device speed limit, kbit/s (the router's "Traffic shaper": 64…100000).
+type Throttle struct {
+	Down int `json:"down"`         // to the device
+	Up   int `json:"up,omitempty"` // from the device; 0 = same as down
+}
+
+// Shape is the router speed limit for this throttle.
+func (t Throttle) Shape() router.Shape { return router.Shape{Rate: t.Down, Upstream: t.Up}.Normalize() }
 
 // Threshold returns the effective "active minute" threshold of a rule.
 func (c *Config) Threshold(r Rule) int64 {
@@ -252,8 +274,28 @@ func (c *Config) Validate() error {
 		if r.ThresholdBytes != 0 && r.ThresholdBytes < 1024 {
 			add("%s: threshold_bytes минимум 1024, получено %d", where, r.ThresholdBytes)
 		}
-		if r.LimitMin == nil && r.LimitMB == nil && len(r.Windows) == 0 {
-			add("%s: правило ничего не ограничивает — задайте лимит времени, лимит трафика или интервалы", where)
+		switch r.Action {
+		case "", ActionBlock:
+			if r.Throttle != nil {
+				add("%s: throttle_kbps задаётся только для action \"throttle\"", where)
+			}
+			if r.LimitMin == nil && r.LimitMB == nil && len(r.Windows) == 0 {
+				add("%s: правило ничего не ограничивает — задайте лимит времени, лимит трафика или интервалы", where)
+			}
+		case ActionThrottle:
+			// without limits and windows the devices are slowed down all the time
+			if r.Throttle == nil {
+				add("%s: для action \"throttle\" нужна скорость throttle_kbps", where)
+			} else {
+				if r.Throttle.Down < router.MinShapeKbps || r.Throttle.Down > router.MaxShapeKbps {
+					add("%s: throttle_kbps.down должно быть от %d до %d кбит/с, получено %d", where, router.MinShapeKbps, router.MaxShapeKbps, r.Throttle.Down)
+				}
+				if r.Throttle.Up != 0 && (r.Throttle.Up < router.MinShapeKbps || r.Throttle.Up > router.MaxShapeKbps) {
+					add("%s: throttle_kbps.up должно быть 0 (как down) или от %d до %d кбит/с, получено %d", where, router.MinShapeKbps, router.MaxShapeKbps, r.Throttle.Up)
+				}
+			}
+		default:
+			add("%s: неизвестное действие %q (block или throttle)", where, r.Action)
 		}
 		checkLimits := func(field string, l *Limits, maxV int) {
 			if l == nil {

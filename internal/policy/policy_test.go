@@ -109,6 +109,10 @@ func TestEvaluateTrafficLimit(t *testing.T) {
 		r.LimitMin = nil
 		return r
 	}
+	throttle := func(r store.Rule) store.Rule {
+		r.Action, r.Throttle = store.ActionThrottle, &store.Throttle{Down: 1024}
+		return r
+	}
 	win := store.Window{Days: allDays, From: "07:00", To: "22:00"}
 	tests := []struct {
 		name       string
@@ -130,6 +134,12 @@ func TestEvaluateTrafficLimit(t *testing.T) {
 		{"only windows, no limits", onlyWindows(win), Usage{Minutes: 1000}, Overrides{}, at(1, 12, 0), false, ReasonNone, 0},
 		{"only windows, outside", onlyWindows(win), Usage{}, Overrides{}, at(1, 23, 0), true, ReasonWindow, 0},
 		{"unblock today lifts traffic limit", traffic(1024, 2048, false), Usage{Bytes: 5000 * mb}, Overrides{UnblockToday: true}, at(1, 12, 0), false, ReasonNone, 1024 * mb},
+		{"throttle without limits and windows: always", throttle(onlyWindows()), Usage{}, Overrides{}, at(1, 3, 0), true, ReasonAlways, 0},
+		{"throttle always, unblock today", throttle(onlyWindows()), Usage{}, Overrides{UnblockToday: true}, at(1, 3, 0), false, ReasonNone, 0},
+		{"throttle in window", throttle(onlyWindows(win)), Usage{}, Overrides{}, at(1, 12, 0), false, ReasonNone, 0},
+		{"throttle outside window", throttle(onlyWindows(win)), Usage{}, Overrides{}, at(1, 23, 0), true, ReasonWindow, 0},
+		{"throttle after traffic limit", throttle(traffic(1024, 2048, false)), Usage{Bytes: 1024 * mb}, Overrides{}, at(1, 12, 0), true, ReasonTraffic, 1024 * mb},
+		{"block rule without limits is never always", onlyWindows(), Usage{}, Overrides{}, at(1, 3, 0), false, ReasonNone, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -112,6 +112,10 @@ func newDemo() *demo {
 			{ID: "downloads", Name: "Загрузки", Enabled: true, Group: "kids",
 				Targets: []store.Target{{Kind: router.KindApplication, ID: 512, Short: "steam", Group: 2050}},
 				LimitMB: &store.Limits{Weekday: 2048, Weekend: 5120}},
+			{ID: "social", Name: "Соцсети", Enabled: true, Group: "kids",
+				Targets:  []store.Target{{Kind: router.KindGroup, ID: 2061, Short: "social-networks"}},
+				LimitMin: &store.Limits{Weekday: 60, Weekend: 90},
+				Action:   store.ActionThrottle, Throttle: &store.Throttle{Down: 1024, Up: 512}},
 			{ID: "tv", Name: "Netflix", Enabled: false, Group: "living",
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 89, Short: "netflix"}},
 				LimitMin: &store.Limits{Weekday: 90, Weekend: 180}},
@@ -138,6 +142,7 @@ var usedToday = map[string]map[string]int{
 	"games":     {tablet: 60},
 	"tiktok":    {phone: 12},
 	"downloads": {tablet: 34},
+	"social":    {phone: 64, tablet: 9},
 	"tv":        {tv: 0},
 }
 
@@ -146,6 +151,7 @@ var bytesToday = map[string]map[string]int64{
 	"games":     {tablet: 180_000_000},
 	"tiktok":    {phone: 230_000_000},
 	"downloads": {tablet: 1_610_000_000},
+	"social":    {phone: 310_000_000, tablet: 42_000_000},
 }
 
 func (d *demo) refresh(now time.Time) {
@@ -172,11 +178,15 @@ func (d *demo) refresh(now time.Time) {
 			}
 		}
 		dec := policy.Evaluate(r, u, ov, noon, d.status.Paused)
-		d.status.Rules = append(d.status.Rules, service.RuleStatus{ID: r.ID, Name: r.Name, Group: r.Group, Enabled: r.Enabled,
+		rs := service.RuleStatus{ID: r.ID, Name: r.Name, Group: r.Group, Enabled: r.Enabled,
 			Limit: dec.Limit, Used: dec.Used, Remaining: dec.Remaining,
 			HasTimeLimit: dec.HasTimeLimit, HasTrafficLimit: dec.HasTrafficLimit,
 			LimitBytes: dec.LimitBytes, UsedBytes: dec.UsedBytes, RemainingBytes: dec.RemainingBytes,
-			Blocked: dec.Blocked, Reason: dec.Reason, InWindow: dec.InWindow, Overrides: ov, Hosts: hosts})
+			Blocked: dec.Blocked, Reason: dec.Reason, InWindow: dec.InWindow, Overrides: ov, Hosts: hosts, Action: store.ActionBlock}
+		if r.Throttles() {
+			rs.Action, rs.Throttle = store.ActionThrottle, r.Throttle
+		}
+		d.status.Rules = append(d.status.Rules, rs)
 	}
 	sort.SliceStable(d.status.Rules, func(i, j int) bool { return d.status.Rules[i].Name < d.status.Rules[j].Name })
 }
@@ -340,8 +350,8 @@ func (d *demo) History(days int) (service.History, error) {
 		day := now.AddDate(0, 0, -i)
 		weekend := day.Weekday() == time.Saturday || day.Weekday() == time.Sunday
 		rec := store.DayRecord{Date: day.Format("2006-01-02"), Rules: map[string]store.RuleDay{}}
-		for k, r := range []string{"youtube", "games", "tiktok"} {
-			limit := map[string][2]int{"youtube": {120, 180}, "games": {60, 180}, "tiktok": {30, 60}}[r]
+		for k, r := range []string{"youtube", "games", "tiktok", "social"} {
+			limit := map[string][2]int{"youtube": {120, 180}, "games": {60, 180}, "tiktok": {30, 60}, "social": {60, 90}}[r]
 			l := limit[0]
 			if weekend {
 				l = limit[1]

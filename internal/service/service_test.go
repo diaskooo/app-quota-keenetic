@@ -34,6 +34,7 @@ type simRouter struct {
 	ntceOff  bool
 	queries  [][]router.Query
 	filter   router.FilterConfig
+	shapes   map[string]router.Shape // host speed limits
 	execs    [][]string
 	saves    int
 	failExec map[string]bool
@@ -89,7 +90,7 @@ func (r *simRouter) uptime() float64 { return r.now.Sub(r.boot).Seconds() }
 func (r *simRouter) State(ctx context.Context) (router.State, error) {
 	st := router.State{Uptime: r.uptime(), Synced: r.synced, Zone: zone,
 		NTCE: router.NTCEHealth{ServiceEnabled: !r.ntceOff, DatabaseHosts: 2}, Present: map[string]map[router.Target]bool{},
-		Filter: r.filter.Clone()}
+		Filter: r.filter.Clone(), Shapes: router.CloneShapes(r.shapes)}
 	for mac, w := range r.watching {
 		if w(*r.now) {
 			st.Present[mac] = map[router.Target]bool{youtube: true}
@@ -110,6 +111,11 @@ func (r *simRouter) Exec(ctx context.Context, cmds []string) ([]router.ExecResul
 			r.saves++
 		case c == "service ntce":
 			r.ntceOff = false
+		case router.IsShapeCommand(c):
+			if r.shapes == nil {
+				r.shapes = map[string]router.Shape{}
+			}
+			out[i].Err = router.ApplyShapeCommand(r.shapes, c)
 		default:
 			out[i].Err = router.ApplyFilterCommand(&r.filter, c)
 		}

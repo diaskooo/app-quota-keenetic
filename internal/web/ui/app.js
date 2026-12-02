@@ -7,8 +7,21 @@ const S = {
   login: '', started: false,
 };
 const DAYS = [['mon', 'Пн'], ['tue', 'Вт'], ['wed', 'Ср'], ['thu', 'Чт'], ['fri', 'Пт'], ['sat', 'Сб'], ['sun', 'Вс']];
-const REASON = { limit: 'Время исчерпано', traffic: 'Трафик исчерпан', window: 'Вне разрешённого времени', manual: 'Заблокировано вручную' };
+const REASON = { limit: 'Время исчерпано', traffic: 'Трафик исчерпан', window: 'Вне разрешённого времени', manual: 'Заблокировано вручную', always: 'Постоянно' };
 const MIB = 1048576;
+// device speed presets of a throttle rule, kbit/s (the router accepts 64…100000)
+const RATES = [128, 256, 512, 1024, 2048, 3072, 5120, 10240, 20480, 51200];
+
+// fmtKbps: 512 → "512 Кбит/с", 1024 → "1 Мбит/с", 1536 → "1,5 Мбит/с".
+function fmtKbps(kbps) {
+  if (kbps < 1024) return `${kbps} Кбит/с`;
+  return `${String(Math.round(kbps / 1024 * 10) / 10).replace('.', ',')} Мбит/с`;
+}
+
+// throttleText: "1 Мбит/с" or "1 Мбит/с ↓ · 512 Кбит/с ↑".
+function throttleText(t) {
+  return t.up && t.up !== t.down ? `${fmtKbps(t.down)} ↓ · ${fmtKbps(t.up)} ↑` : fmtKbps(t.down);
+}
 
 // ---------- helpers ----------
 function h(tag, attrs, ...kids) {
@@ -200,6 +213,7 @@ function ruleCard(r) {
   const ov = r.overrides || {};
   let chip;
   if (!r.enabled) chip = h('span', { class: 'chip status off' }, 'Выключено');
+  else if (r.blocked && r.action === 'throttle') chip = h('span', { class: 'chip status warn', title: REASON[r.reason] || '' }, 'Замедлено');
   else if (r.blocked) chip = h('span', { class: 'chip status bad' }, REASON[r.reason] || 'Заблокировано');
   else if (ov.unblock_today) chip = h('span', { class: 'chip status warn' }, 'Без ограничений до конца дня');
   else if (S.status.paused) chip = h('span', { class: 'chip status warn' }, 'Пауза');
@@ -216,6 +230,8 @@ function ruleCard(r) {
   if (ov.bonus_min) extras.push(h('span', { class: 'chip' }, `+${fmtMin(ov.bonus_min)} добавлено сегодня`));
   if (ov.bonus_mb) extras.push(h('span', { class: 'chip' }, `+${fmtBytes(ov.bonus_mb * MIB)} трафика добавлено сегодня`));
   if (!r.in_window && r.enabled) extras.push(h('span', { class: 'chip' }, 'сейчас вне разрешённого времени'));
+  const throttle = r.action === 'throttle';
+  if (throttle && r.blocked) extras.push(h('span', { class: 'chip' }, `скорость ${throttleText(r.throttle_kbps)}` + (r.reason === 'always' ? ' постоянно' : '')));
 
   const rule = r.id, base = `/api/rules/${encodeURIComponent(rule)}`;
   const bonus = m => action(base + '/bonus', { minutes: m }, `Добавлено ${fmtMin(m)}`);
@@ -229,8 +245,8 @@ function ruleCard(r) {
       h('button', { class: 'btn', onclick: () => bonusMB(500) }, '+500 МБ'),
       h('button', { class: 'btn', onclick: () => bonusMB(1024) }, '+1 ГБ')] : null,
     r.blocked
-      ? h('button', { class: 'btn primary', onclick: () => action(base + '/unblock', {}, 'Ограничение снято до конца дня') }, 'Разрешить до конца дня')
-      : h('button', { class: 'btn danger', onclick: () => action(base + '/block', {}, 'Заблокировано до конца дня') }, 'Заблокировать сейчас'),
+      ? h('button', { class: 'btn primary', onclick: () => action(base + '/unblock', {}, 'Ограничение снято до конца дня') }, throttle ? 'Без замедления до конца дня' : 'Разрешить до конца дня')
+      : h('button', { class: 'btn danger', onclick: () => action(base + '/block', {}, throttle ? 'Замедлено до конца дня' : 'Заблокировано до конца дня') }, throttle ? 'Замедлить сейчас' : 'Заблокировать сейчас'),
   ];
   if (ov.bonus_min || ov.bonus_mb || ov.block_now || ov.unblock_today) {
     acts.push(h('button', { class: 'btn', onclick: () => action(base + '/reset', {}, 'Ручные действия отменены') }, 'Отменить ручные действия'));
@@ -288,6 +304,9 @@ function limitsText(r) {
   const parts = [];
   if (r.limit_min) parts.push(`Лимит: будни ${fmtMin(r.limit_min.weekday)}, выходные ${fmtMin(r.limit_min.weekend)}`);
   if (r.limit_mb) parts.push(`Трафик: будни ${fmtBytes(r.limit_mb.weekday * MIB)}, выходные ${fmtBytes(r.limit_mb.weekend * MIB)}`);
+  if (r.action === 'throttle' && r.throttle_kbps) {
+    parts.push(!parts.length && !(r.windows || []).length ? `Замедление постоянно: ${throttleText(r.throttle_kbps)}` : `Затем замедлить до ${throttleText(r.throttle_kbps)}`);
+  }
   return parts.length ? parts.join(' · ') : 'Без лимитов';
 }
 
@@ -426,6 +445,30 @@ function viewRuleEditor() {
       h('span', { class: 'muted' }, unit)) : null,
   ];
 
+  // what happens while the rule is in force: block its applications or slow the devices down
+  const throttle = d.action === 'throttle';
+  const rateSelect = (key, label, allowSame) => {
+    const cur = d.throttle_kbps[key] || 0;
+    const opts = RATES.includes(cur) || !cur ? RATES : [cur, ...RATES].sort((a, b) => a - b);
+    return h('span', { class: 'inline' }, label, h('select', { onchange: e => { d.throttle_kbps[key] = +e.target.value; } },
+      allowSame ? h('option', { value: 0, selected: !cur ? 'selected' : null }, 'как загрузка') : null,
+      opts.map(v => h('option', { value: v, selected: v === cur ? 'selected' : null }, fmtKbps(v)))));
+  };
+  const actionBlock = [
+    h('label', { class: 'field' }, 'Когда ограничение действует'),
+    segmented([['block', 'Заблокировать приложения'], ['throttle', 'Замедлить устройства']], throttle ? 'throttle' : 'block', v => {
+      d.action = v;
+      if (v === 'throttle' && !d.throttle_kbps) d.throttle_kbps = { down: 1024 };
+      render();
+    }, 'Действие'),
+    throttle ? [
+      h('div', { class: 'row' }, rateSelect('down', 'загрузка', false), rateSelect('up', 'отдача', true)),
+      h('div', { class: 'muted' }, 'Замедляется весь интернет устройств группы, а не только выбранные приложения (они задают, что считается в лимит). '
+        + 'Используется лимит скорости устройства KeeneticOS: нужен компонент «Ограничитель скорости», устройство должно быть зарегистрировано. '
+        + 'Если у устройства уже есть свой лимит, он вернётся, когда замедление снимется; свой лимит строже — он и останется.'),
+    ] : null,
+  ];
+
   const windows = d.windows.map((w, i) => h('div', { class: 'window' },
     h('div', { class: 'days' }, DAYS.map(([id, label]) => h('button', {
       type: 'button', 'aria-pressed': String(w.days.includes(id)),
@@ -453,8 +496,9 @@ function viewRuleEditor() {
       h('label', { class: 'field' }, 'Лимиты в день'),
       limitBlock('limit_min', 'Лимит времени', 'минут', { weekday: 120, weekend: 120 }, 1440, 5),
       limitBlock('limit_mb', 'Лимит трафика', 'МБ (1 ГБ = 1024 МБ)', { weekday: 2048, weekend: 2048 }, 1048576, 256),
-      d.limit_min || d.limit_mb ? h('div', { class: 'muted' }, 'Доступ закрывается, когда исчерпан любой из лимитов. Трафик считается вместе: загрузка и отдача.')
-        : h('div', { class: 'muted' }, 'Без лимитов правило ограничивает только время суток (интервалы ниже).'),
+      d.limit_min || d.limit_mb ? h('div', { class: 'muted' }, (throttle ? 'Замедление включается' : 'Доступ закрывается') + ', когда исчерпан любой из лимитов. Трафик считается вместе: загрузка и отдача.')
+        : h('div', { class: 'muted' }, throttle ? 'Без лимитов устройства замедлены вне интервалов ниже, а без интервалов — постоянно.' : 'Без лимитов правило ограничивает только время суток (интервалы ниже).'),
+      actionBlock,
       h('label', { class: 'field' }, 'Когда разрешено пользоваться'),
       d.windows.length ? null : h('div', { class: 'muted' }, 'Весь день (в пределах лимита).'),
       windows,
@@ -506,6 +550,7 @@ async function saveDraft() {
   if (!d.threshold_bytes) delete d.threshold_bytes;
   if (!d.limit_min) delete d.limit_min;
   if (!d.limit_mb) delete d.limit_mb;
+  if (d.action !== 'throttle') { delete d.action; delete d.throttle_kbps; } else if (!d.throttle_kbps.up) delete d.throttle_kbps.up;
   if (!d.windows.length) delete d.windows;
   const err = await saveConfig(c => {
     const i = c.rules.findIndex(x => x.id === d.id);
