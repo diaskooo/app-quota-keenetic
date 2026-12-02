@@ -34,6 +34,8 @@ type Fake struct {
 	Users   map[string]string   // login -> password for Authenticate
 	Tags    map[string][]string // login -> access tags for UserTags
 	AuthErr error               // router unreachable during Authenticate / UserTags
+
+	ProxyErr error // SetProxy fails
 }
 
 // NewFake returns an empty fake.
@@ -53,6 +55,7 @@ func (f *Fake) State(ctx context.Context) (State, error) {
 	st.Filter = f.St.Filter.Clone()
 	st.Shapes = CloneShapes(f.St.Shapes)
 	st.QoS = maps.Clone(f.St.QoS)
+	st.Proxies = maps.Clone(f.St.Proxies)
 	return st, f.StErr
 }
 
@@ -100,6 +103,9 @@ func (f *Fake) Exec(ctx context.Context, cmds []string) ([]ExecResult, error) {
 		case "service ntce":
 			f.St.NTCE.ServiceEnabled = true
 			continue
+		case "no ntce stats disable":
+			f.St.NTCE.StatsEnabled = true
+			continue
 		}
 		if IsQoSCommand(c) {
 			if f.St.QoS == nil {
@@ -120,6 +126,25 @@ func (f *Fake) Exec(ctx context.Context, cmds []string) ([]ExecResult, error) {
 		}
 	}
 	return out, nil
+}
+
+// SetProxy implements Router: changes St.Proxies (ProxyErr fails the call) and counts the save.
+func (f *Fake) SetProxy(ctx context.Context, name string, p *Proxy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ProxyErr != nil {
+		return f.ProxyErr
+	}
+	if f.St.Proxies == nil {
+		f.St.Proxies = map[string]Proxy{}
+	}
+	if p == nil {
+		delete(f.St.Proxies, name)
+	} else {
+		f.St.Proxies[name] = *p
+	}
+	f.Saves++
+	return nil
 }
 
 // Hosts implements Router.

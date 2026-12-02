@@ -66,6 +66,10 @@ func (r *simRouter) Authenticate(ctx context.Context, login, password string) er
 	return nil
 }
 
+func (r *simRouter) SetProxy(ctx context.Context, name string, p *router.Proxy) error {
+	return errors.New("simRouter: no proxies")
+}
+
 func (r *simRouter) Hosts(ctx context.Context) ([]router.Host, error) { return r.hosts, nil }
 
 func (r *simRouter) Catalog(ctx context.Context) ([]router.CatalogItem, error) {
@@ -91,7 +95,7 @@ func (r *simRouter) uptime() float64 { return r.now.Sub(r.boot).Seconds() }
 
 func (r *simRouter) State(ctx context.Context) (router.State, error) {
 	st := router.State{Uptime: r.uptime(), Synced: r.synced, Zone: zone,
-		NTCE: router.NTCEHealth{ServiceEnabled: !r.ntceOff, DatabaseHosts: 2}, Present: map[string]map[router.Target]bool{},
+		NTCE: router.NTCEHealth{ServiceEnabled: !r.ntceOff, StatsEnabled: true, DatabaseHosts: 2}, Present: map[string]map[router.Target]bool{},
 		Filter: r.filter.Clone(), Shapes: router.CloneShapes(r.shapes), QoS: maps.Clone(r.qos)}
 	for mac, w := range r.watching {
 		if w(*r.now) {

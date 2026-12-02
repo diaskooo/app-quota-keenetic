@@ -1,0 +1,16 @@
+[
+  {
+    "show": {
+      "ndns": {
+        "name": "example",
+        "booked": "example",
+        "domain": "keenetic.name",
+        "address": "198.51.100.11",
+        "address6": "",
+        "updated": true,
+        "access": "cloud",
+        "access6": ""
+      }
+    }
+  }
+]

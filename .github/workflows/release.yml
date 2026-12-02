@@ -22,13 +22,12 @@ jobs:
         run: |
           pwsh ./build.ps1 vet
           pwsh ./build.ps1 test
-      - name: Archives (mipsel, aarch64)
+      - name: Archives, packages, /opt archives and SHA256SUMS (mipsel, aarch64)
         run: pwsh ./build.ps1 package
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "$GITHUB_REF_NAME" dist/appquota-mipsel.tar.gz dist/appquota-aarch64.tar.gz
-          dist/appquota-mipsel.ipk dist/appquota-aarch64.ipk
+          gh release create "$GITHUB_REF_NAME" dist/appquota-*.tar.gz dist/appquota-*.ipk dist/SHA256SUMS
           --title "$GITHUB_REF_NAME" --generate-notes
           $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)

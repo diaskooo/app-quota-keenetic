@@ -26,6 +26,7 @@ import (
 	"github.com/diaskooo/app-quota-keenetic/internal/router"
 	"github.com/diaskooo/app-quota-keenetic/internal/service"
 	"github.com/diaskooo/app-quota-keenetic/internal/store"
+	"github.com/diaskooo/app-quota-keenetic/internal/update"
 	"github.com/diaskooo/app-quota-keenetic/internal/web"
 )
 
@@ -90,7 +91,7 @@ func main() {
 
 func newDemo() *demo {
 	cfg := &store.Config{
-		Version: 1, Enabled: true, PollIntervalSec: 300, ThresholdBytes: 512 << 10, Listen: "127.0.0.1:8091", LANListen: store.LANAuto, NTCEAutorecover: true,
+		Version: 1, Enabled: true, Mode: store.ModeRun, PollIntervalSec: 300, ThresholdBytes: 512 << 10, Listen: "127.0.0.1:8091", LANListen: store.LANAuto, NTCEAutorecover: true,
 		Groups: []store.Group{
 			{ID: "kids", Name: "Дети", Hosts: []string{tablet, phone}},
 			{ID: "living", Name: "Гостиная", Hosts: []string{tv}},
@@ -131,7 +132,8 @@ func newDemo() *demo {
 	d := &demo{cfg: cfg, start: now.Add(-26 * time.Hour), ov: map[string]store.Overrides{"tiktok": {BonusMin: 15}}}
 	d.status = service.Status{
 		Version: "demo", Mode: service.ModeRun, StartedAt: d.start, ClockSynced: true, Uptime: 93600,
-		NTCE: router.NTCEHealth{ServiceEnabled: true, DatabaseHosts: 5}, LAN: demoLAN(store.LANAuto),
+		NTCE: router.NTCEHealth{ServiceEnabled: true, StatsEnabled: true, DatabaseHosts: 5}, LAN: demoLAN(store.LANAuto),
+		Publish: service.PublishStatus{KeenDNS: demoKeenDNS},
 		Events: []service.Event{
 			{At: now.Add(-3 * time.Hour), Text: "Игры: лимит исчерпан, доступ закрыт."},
 			{At: now.Add(-95 * time.Minute), Text: "TikTok: добавлено 15 мин."},
@@ -166,6 +168,7 @@ func (d *demo) refresh(now time.Time) {
 	d.status.LastPoll = now.Truncate(5 * time.Minute)
 	d.status.Polls = int(now.Sub(d.start) / (5 * time.Minute))
 	d.status.Today = now.Format("2006-01-02")
+	d.status.Mode = d.cfg.Mode
 	d.status.Rules = nil
 	// evaluated at noon: the demo shows quotas, not the time of day it is opened at
 	noon := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
@@ -251,6 +254,43 @@ func (d *demo) Uninstall(context.Context) error {
 	return errors.New("в демо-режиме недоступно")
 }
 func (d *demo) Wake() {}
+
+// demoKeenDNS is a made-up KeenDNS name.
+const demoKeenDNS = "example.keenetic.name"
+
+func (d *demo) EnableNTCE(context.Context) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.status.NTCE.ServiceEnabled, d.status.NTCE.StatsEnabled = true, true
+	return nil
+}
+
+func (d *demo) SetPublish(_ context.Context, on bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.status.Publish = service.PublishStatus{KeenDNS: demoKeenDNS, On: on}
+	if on {
+		d.status.Publish.URL = "https://appquota." + demoKeenDNS
+	}
+	return nil
+}
+
+// System, CheckUpdate, Update and Remove: the page shows the installation block; nothing is changed.
+func (d *demo) System() web.System {
+	return web.System{Version: "v0.1.1", Arch: "mipsel", Install: update.MethodOpt, CanUpdate: true, CanRemove: true}
+}
+
+func (d *demo) CheckUpdate(context.Context) (update.Release, error) {
+	return update.Release{Current: "v0.1.1", Latest: "v0.2.0", Newer: true,
+		URL: "https://github.com/" + update.Repo + "/releases/tag/v0.2.0"}, nil
+}
+
+func (d *demo) Update(context.Context, string) error {
+	return errors.New("в демо-режиме недоступно")
+}
+func (d *demo) Remove(context.Context) error {
+	return errors.New("в демо-режиме недоступно")
+}
 
 func demoLAN(v string) service.LANStatus {
 	switch v {

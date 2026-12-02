@@ -19,8 +19,13 @@ const (
 	DefaultListen          = "127.0.0.1:8091"
 	// LANAuto serves the page on the router's home-network address (bridge br0) at DefaultLANPort; LANOff
 	// disables the home-network address. Any other value of lan_listen is an explicit "ip:port".
-	LANAuto        = "auto"
-	LANOff         = "off"
+	LANAuto = "auto"
+	LANOff  = "off"
+
+	// Modes: "dry-run" accounts and shows what would be done, "run" also blocks. "" (an older config) means
+	// the mode the service was started with.
+	ModeDryRun     = "dry-run"
+	ModeRun        = "run"
 	DefaultLANPort = 8091
 )
 
@@ -28,6 +33,7 @@ const (
 type Config struct {
 	Version         int    `json:"version"`
 	Enabled         bool   `json:"enabled"`
+	Mode            string `json:"mode,omitempty"`
 	PollIntervalSec int    `json:"poll_interval_sec"`
 	ThresholdBytes  int64  `json:"active_threshold_bytes"`
 	Listen          string `json:"listen"`
@@ -216,6 +222,9 @@ func (c *Config) Validate() error {
 
 	if c.Version != 1 {
 		add("version: поддерживается только 1, получено %d", c.Version)
+	}
+	if c.Mode != "" && c.Mode != ModeDryRun && c.Mode != ModeRun {
+		add("mode: %q или %q, получено %q", ModeDryRun, ModeRun, c.Mode)
 	}
 	if c.PollIntervalSec < 60 || c.PollIntervalSec > 3600 {
 		add("poll_interval_sec: должно быть от 60 до 3600, получено %d", c.PollIntervalSec)
@@ -434,6 +443,25 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
 	return ParseConfig(raw)
+}
+
+// EmptyConfig is the config of a new installation: no groups and rules, observation mode.
+func EmptyConfig() *Config {
+	c := &Config{Version: 1, Enabled: true, Mode: ModeDryRun, Groups: []Group{}, Rules: []Rule{}}
+	c.ApplyDefaults()
+	return c
+}
+
+// EnsureConfig writes EmptyConfig to path when there is no file yet (a new installation: the release archives
+// do not carry a config, so that an update never overwrites one). It reports whether the file was created.
+func EnsureConfig(path string) (bool, error) {
+	if _, err := os.Stat(path); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if err := SaveConfig(path, EmptyConfig()); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ParseConfig decodes, defaults and validates a config. Unknown fields are rejected.

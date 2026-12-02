@@ -53,6 +53,10 @@ type Controller interface {
 	History(days int) (service.History, error)
 	Traffic(ctx context.Context, q service.TrafficQuery) (service.Traffic, error)
 	LANAddrs() ([]service.LANAddr, error)
+	// EnableNTCE switches the traffic classifier and its statistics collector on.
+	EnableNTCE(ctx context.Context) error
+	// SetPublish publishes the page on KeenDNS (the router's reverse proxy) or removes the publication.
+	SetPublish(ctx context.Context, on bool) error
 }
 
 // NewHandler returns the HTTP API and the page. Every /api/ path except login and health needs a session.
@@ -259,6 +263,8 @@ func NewHandler(c Controller, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /api/diag", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, diagnostics())
 	})
+
+	setupRoutes(mux, c)
 
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "нет такого метода API")

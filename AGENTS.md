@@ -21,12 +21,15 @@
   `@fontsource/roboto`, Apache-2.0); логотипы и иконки Keenetic не используем.
 
 ## Структура
-- `cmd/appquota` — точка входа, режимы `run | dry-run | uninstall | version`.
+- `cmd/appquota` — точка входа: `serve | mode | uninstall | version` (и `run | dry-run` для init-скриптов 0.1.x);
+  под именем `S99appquota` (симлинк в `/opt/etc/init.d`) — init-запись `start | stop | restart | status` и супервизор
+  (`initd.go`): в прошивке без Entware нет оболочки, shell-скрипты не запускаются.
 - `internal/router` — доступ к KeeneticOS (RCI `127.0.0.1:79`), интерфейс `Router` + фейк для тестов. Это единственный интерфейс в проекте.
 - `internal/usage` — rrd → активные минуты; `internal/policy` — правила → желаемые блокировки;
   `internal/enforce` — дифф профилей → команды; `internal/store` — конфиг, состояние дня, история; `internal/web` — HTTP API + статика;
-  `internal/service` — цикл опроса (оркестрация пакетов выше), статус для API.
-- `deploy/` — init-скрипт Entware с супервизором (`S99appquota`), `install.sh` / `uninstall.sh` (входят в архив релиза),
+  `internal/service` — цикл опроса (оркестрация пакетов выше), статус для API;
+  `internal/update` — обновление из релиза GitHub (SHA-256 по `SHA256SUMS`) и удаление файлов установки.
+- `deploy/` — `install.sh` / `uninstall.sh` (входят в архив релиза; init-запись — симлинк на бинарник),
   `ipk/` — сценарии пакета opkg (preinst/postinst/prerm/postrm, поведение как у install.sh/uninstall.sh), пример конфига;
   `tools/` — сбор фикстур, пробник M1, проверка конфига, `demo` — веб-интерфейс на синтетических данных без роутера.
 - `.github/workflows/` — CI (vet, `test -race`, сборка архива) и релиз по тегу `v*` (`build.ps1 package` → GitHub Releases).
@@ -59,7 +62,8 @@
 
 ## Команды
 - `pwsh ./build.ps1 test` — тесты; `vet` — go vet + gofmt; `build` — сборка под роутер в `dist/<arch>/appquota`;
-  `package` — архивы релиза `dist/appquota-<arch>.tar.gz` и пакеты `dist/appquota-<arch>.ipk`; `-Arch mipsel|aarch64` — одна архитектура;
+  `package` — архивы релиза `dist/appquota-<arch>.tar.gz`, архивы `/opt` для установки из веб-панели
+  `dist/appquota-<arch>-opt.tar.gz`, пакеты `dist/appquota-<arch>.ipk` и `dist/SHA256SUMS`; `-Arch mipsel|aarch64` — одна архитектура;
   `deploy` — копирование на роутер (Entware SSH, порт 222, архитектура по `uname -m`).
 - `go run ./tools/demo` — интерфейс на http://127.0.0.1:8090 с синтетическими данными (проверка вёрстки, скриншоты;
   вход — любое имя, пароль `demo`).

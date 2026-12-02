@@ -1,9 +1,10 @@
 #!/bin/sh
 # appquota install / upgrade from an unpacked release archive. Run on the router in the Entware shell:
 #   sh ./install.sh
-# Keeps an existing config, state and the MODE= line of the init script (an upgrade does not switch
-# a working "run" back to "dry-run"). A new install starts in dry-run with an empty config.
-# PREFIX is for tests only: the init script and uninstall.sh always use /opt.
+# Keeps an existing config and state. A new install starts in observation mode (dry-run) with an empty config,
+# which the service creates itself. An upgrade from 0.1.x carries the MODE= of the old init script over to the
+# config ("mode"), so a working "run" does not fall back to "dry-run".
+# PREFIX is for tests only: the init entry and uninstall.sh always use /opt.
 set -eu
 PREFIX=${PREFIX:-/opt}
 SRC=$(cd "$(dirname "$0")" && pwd)
@@ -12,7 +13,7 @@ INIT=$PREFIX/etc/init.d/S99appquota
 CONF=$PREFIX/etc/appquota/config.json
 SHARE=$PREFIX/share/appquota
 
-for f in appquota S99appquota uninstall.sh config.example.json; do
+for f in appquota uninstall.sh config.example.json; do
 	[ -f "$SRC/$f" ] || { echo "install: нет файла $SRC/$f" >&2; exit 1; }
 done
 chmod 755 "$SRC/appquota"
@@ -27,42 +28,32 @@ fi
 # On failure the previous version (still in place, or already replaced as a whole) is started again.
 fail() {
 	echo "install: $* — установка прервана" >&2
-	rm -f "$BIN.new" "$INIT.new"
+	rm -f "$BIN.new"
 	[ -x "$INIT" ] && [ -x "$BIN" ] && "$INIT" start
 	exit 1
 }
 
-mode=dry-run
-if [ -f "$INIT" ]; then
+# The init entry of 0.1.x was a shell script with the mode in it; now it is a link to the binary.
+mode=""
+if [ -f "$INIT" ] && [ ! -L "$INIT" ]; then
 	old=$(sed -n 's/^MODE=\([a-z-]*\).*/\1/p' "$INIT" | head -n 1)
 	case "$old" in run|dry-run) mode=$old ;; esac
-	"$INIT" stop || true
 fi
+[ -e "$INIT" ] && { "$INIT" stop || true; }
 
-mkdir -p "$PREFIX/sbin" "$PREFIX/etc/init.d" "$(dirname "$CONF")" "$SHARE" || fail "не удалось создать каталоги в $PREFIX"
+mkdir -p "$PREFIX/sbin" "$PREFIX/etc/init.d" "$SHARE" || fail "не удалось создать каталоги в $PREFIX"
 # copy to a temp name first: overwriting a running binary fails with "Text file busy";
 # a full flash leaves only the temp file, which fail() removes
 cp "$SRC/appquota" "$BIN.new" || fail "не удалось скопировать бинарник (место в $PREFIX: df -h $PREFIX)"
 chmod 755 "$BIN.new" || fail "chmod $BIN.new"
 mv "$BIN.new" "$BIN" || fail "не удалось заменить $BIN"
-sed "s/^MODE=[a-z-]*/MODE=$mode/" "$SRC/S99appquota" > "$INIT.new" || fail "не удалось записать $INIT.new"
-chmod 755 "$INIT.new" || fail "chmod $INIT.new"
-mv "$INIT.new" "$INIT" || fail "не удалось заменить $INIT"
+if [ -n "$mode" ]; then
+	"$BIN" mode "$mode" -if-unset -config "$CONF" >/dev/null || fail "не удалось перенести режим $mode в $CONF"
+fi
+ln -sf ../../sbin/appquota "$INIT" || fail "не удалось создать $INIT"
 cp "$SRC/uninstall.sh" "$SHARE/uninstall.sh" || fail "не удалось скопировать uninstall.sh"
 chmod 755 "$SHARE/uninstall.sh" || fail "chmod uninstall.sh"
 cp "$SRC/config.example.json" "$SHARE/config.example.json" || fail "не удалось скопировать config.example.json"
-
-if [ ! -f "$CONF" ]; then
-	cat > "$CONF" <<'EOF' || fail "не удалось создать $CONF"
-{
-  "version": 1,
-  "enabled": true,
-  "groups": [],
-  "rules": []
-}
-EOF
-	echo "Создан пустой $CONF — группы и правила настраиваются в веб-интерфейсе (пример: $SHARE/config.example.json)"
-fi
 
 # Earlier versions suggested a second KeenDNS proxy "appquota-lan" without a password for the home network.
 # The page now always asks for a sign-in; the proxy is removed so that no passwordless entry is left.
@@ -71,5 +62,6 @@ if command -v ndmc >/dev/null 2>&1 && ndmc -c "show running-config" 2>/dev/null 
 		echo "Удалён прокси appquota-lan (вход без пароля из домашней сети больше не поддерживается)"
 fi
 
-echo "appquota $("$BIN" version), режим $mode"
+[ -f "$CONF" ] || echo "Новая установка: режим наблюдения, группы и правила настраиваются в веб-интерфейсе (пример: $SHARE/config.example.json)"
+echo "appquota $("$BIN" version), режим $("$BIN" mode -config "$CONF")"
 "$INIT" start

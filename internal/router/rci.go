@@ -112,6 +112,7 @@ func (c *RCI) State(ctx context.Context) (State, error) {
 		show(nil, "ntce", "status"),
 		show(nil, "ntce", "hosts"),
 		show(nil, "running-config"),
+		show(nil, "ndns"),
 	})
 	if err != nil {
 		return State{}, err
@@ -184,6 +185,11 @@ func parseState(ans []json.RawMessage) (State, error) {
 		return st, err
 	}
 	st.NTCE.ServiceEnabled = hasLine(lines, "service ntce")
+	st.NTCE.StatsEnabled = !statsDisabled(lines)
+	st.Proxies = ParseProxies(lines)
+	if len(ans) > 6 {
+		st.KeenDNS = parseKeenDNS(ans[6])
+	}
 	st.Filter = ParseFilter(lines)
 	st.Shapes = ParseShapes(lines)
 	st.QoS = ParseQoS(lines)

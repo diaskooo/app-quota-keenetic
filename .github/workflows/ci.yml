@@ -31,4 +31,5 @@ jobs:
           path: |
             dist/appquota-*.tar.gz
             dist/appquota-*.ipk
+            dist/SHA256SUMS
           retention-days: 14

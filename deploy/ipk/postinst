@@ -1,27 +1,16 @@
 #!/bin/sh
-# opkg: after the files are unpacked. Restores MODE= saved by preinst (a new install stays in dry-run),
-# creates an empty config on the first install and starts the service. Config and state are never touched.
+# opkg: after the files are unpacked. Moves the mode saved by preinst into the config (a new install stays in
+# observation mode; the service creates an empty config itself) and starts the service.
+# Config and state are never overwritten.
+BIN=/opt/sbin/appquota
 INIT=/opt/etc/init.d/S99appquota
 CONF=/opt/etc/appquota/config.json
 SAVE=/tmp/appquota-pkg.mode
 
-mode=dry-run
-[ -f "$SAVE" ] && mode=$(cat "$SAVE")
-rm -f "$SAVE"
-case "$mode" in run|dry-run) ;; *) mode=dry-run ;; esac
-sed -i "s/^MODE=[a-z-]*/MODE=$mode/" "$INIT"
-
-mkdir -p /opt/etc/appquota /opt/var/appquota
-if [ ! -f "$CONF" ]; then
-	cat > "$CONF" <<'EOF'
-{
-  "version": 1,
-  "enabled": true,
-  "groups": [],
-  "rules": []
-}
-EOF
-	echo "appquota: создан пустой $CONF — группы и правила настраиваются в веб-интерфейсе"
+if [ -f "$SAVE" ]; then
+	mode=$(cat "$SAVE")
+	rm -f "$SAVE"
+	case "$mode" in run|dry-run) "$BIN" mode "$mode" -if-unset -config "$CONF" >/dev/null ;; esac
 fi
 
 # Earlier versions suggested a second KeenDNS proxy "appquota-lan" without a password for the home network.
@@ -31,6 +20,7 @@ if command -v ndmc >/dev/null 2>&1 && ndmc -c "show running-config" 2>/dev/null 
 		echo "Удалён прокси appquota-lan (вход без пароля из домашней сети больше не поддерживается)"
 fi
 
-echo "appquota $(/opt/sbin/appquota version), режим $mode"
+[ -f "$CONF" ] || echo "appquota: новая установка — режим наблюдения, группы и правила настраиваются в веб-интерфейсе"
+echo "appquota $("$BIN" version), режим $("$BIN" mode -config "$CONF")"
 "$INIT" start
 exit 0

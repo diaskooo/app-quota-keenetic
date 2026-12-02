@@ -82,6 +82,7 @@ func stateAnswers(t *testing.T) func(map[string]any) json.RawMessage {
 		"show.ntce.status":    "rci_show_ntce_status.json",
 		"show.ntce.hosts":     "rci_show_ntce_hosts.json",
 		"show.running-config": "rci_show_running_config_min.json",
+		"show.ndns":           "rci_show_ndns.json",
 	}
 	cache := map[string]json.RawMessage{}
 	for p, f := range files {
@@ -114,6 +115,12 @@ func TestRCIState(t *testing.T) {
 	}
 	if !st.NTCE.ServiceEnabled {
 		t.Error("NTCE.ServiceEnabled = false, want true")
+	}
+	if !st.NTCE.StatsEnabled {
+		t.Error("NTCE.StatsEnabled = false, want true (no \"ntce stats disable\" in running-config)")
+	}
+	if st.KeenDNS != "example.keenetic.name" {
+		t.Errorf("KeenDNS = %q, want example.keenetic.name", st.KeenDNS)
 	}
 	if st.NTCE.DatabaseHosts != 8 {
 		t.Errorf("NTCE.DatabaseHosts = %d, want 8", st.NTCE.DatabaseHosts)

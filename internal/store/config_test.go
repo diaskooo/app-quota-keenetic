@@ -51,6 +51,7 @@ func TestParseConfigRejects(t *testing.T) {
 		mutate  func(string) string
 		wantErr string
 	}{
+		{"unknown mode", func(s string) string { return strings.Replace(s, `"version": 1`, `"version": 1, "mode": "block"`, 1) }, "mode"},
 		{"unknown field", func(s string) string { return strings.Replace(s, `"version": 1`, `"version": 1, "bogus": 1`, 1) }, "unknown field"},
 		{"missing group", func(s string) string { return strings.Replace(s, `"group": "kids"`, `"group": "nope"`, 1) }, `группа "nope" не существует`},
 		{"negative limit", func(s string) string { return strings.Replace(s, `"weekday": 120`, `"weekday": -1`, 1) }, "limit_min.weekday"},
@@ -303,5 +304,31 @@ func TestParseConfigQoS(t *testing.T) {
 	}
 	if len(c.QoS) != 1 || c.QoS[0].Category != "streaming" || c.QoS[0].Priority != 7 || !c.QoS[0].Enabled || len(c.QoS[0].Windows) != 1 {
 		t.Errorf("qos: %+v", c.QoS)
+	}
+}
+
+func TestEnsureConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "etc", "appquota", "config.json")
+	created, err := EnsureConfig(path)
+	if err != nil || !created {
+		t.Fatalf("EnsureConfig on a new installation = %v, %v; want created", created, err)
+	}
+	c, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("created config does not load: %v", err)
+	}
+	if c.Mode != ModeDryRun || !c.Enabled || len(c.Groups) != 0 || len(c.Rules) != 0 {
+		t.Errorf("created config = %+v, want empty, enabled, dry-run", c)
+	}
+
+	c.Mode = ModeRun
+	if err := SaveConfig(path, c); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := EnsureConfig(path); err != nil || created {
+		t.Fatalf("EnsureConfig over an existing config = %v, %v; want untouched", created, err)
+	}
+	if c, _ := LoadConfig(path); c.Mode != ModeRun {
+		t.Errorf("existing config overwritten: mode %q", c.Mode)
 	}
 }

@@ -245,13 +245,14 @@ function setTab(tab) {
   if (tab === 'settings') {
     api('GET', '/api/diag').then(d => { S.diag = d; if (S.tab === 'settings') render(); }).catch(() => {});
     api('GET', '/api/lan-addrs').then(a => { S.lanAddrs = a; if (S.tab === 'settings') render(); }).catch(() => {});
+    api('GET', '/api/system').then(x => { S.system = x; if (S.tab === 'settings') render(); }).catch(() => {});
   }
   if (tab === 'groups' || tab === 'today' || tab === 'history') loadHosts().then(render);
 }
 
 function render() {
   const view = document.getElementById('view');
-  if (!S.status || !S.cfg) return;
+  if (!S.status || !S.cfg || S.removed) return;
   const y = window.scrollY;
   const fn = { today: viewToday, rules: viewRules, groups: viewGroups, history: viewHistory, traffic: viewTraffic, settings: viewSettings, about: viewAbout }[S.tab];
   // the cards of «Сегодня» flow into two columns on wide screens (style.css); the other pages take the whole
@@ -265,10 +266,10 @@ function render() {
 
 function banners() {
   const st = S.status, out = [];
-  if (st.uninstalled) out.push(h('div', { class: 'banner bad' }, 'Сервис отключён командой «удалить»: блокировок нет. Чтобы удалить его полностью, выполните на роутере /opt/etc/appquota/uninstall.sh.'));
+  if (st.uninstalled) out.push(h('div', { class: 'banner bad' }, 'Сервис отключён: блокировок нет. Удалить его с роутера полностью можно в «Настройках», блок «Удаление».'));
   if (st.paused) out.push(h('div', { class: 'banner' }, 'Пауза: все блокировки сняты, учёт времени продолжается.',
     h('div', {}, h('button', { class: 'btn primary', onclick: () => action('/api/pause', { paused: false }, 'Блокировки снова действуют') }, 'Возобновить'))));
-  if (st.mode === 'dry-run') out.push(h('div', { class: 'banner' }, 'Режим наблюдения (dry-run): время считается, но роутер не блокирует.'));
+  if (st.mode === 'dry-run') out.push(h('div', { class: 'banner' }, 'Режим наблюдения: время считается, но роутер не блокирует. Включить блокировку — в «Настройках», блок «Режим».'));
   for (const w of st.warnings || []) out.push(h('div', { class: 'banner bad' }, w));
   if (st.last_error) out.push(h('div', { class: 'banner bad' }, 'Ошибка опроса: ' + st.last_error));
   if (st.enforce_error) out.push(h('div', { class: 'banner bad' }, 'Ошибка блокировки: ' + st.enforce_error));
@@ -1416,6 +1417,121 @@ async function deleteQos() {
   closeModal();
 }
 
+// ---------- Settings: mode, traffic classifier, KeenDNS, update, removal ----------
+function modeBlock() {
+  const cur = S.cfg.mode || S.status.mode;
+  return settingsBlock('Режим',
+    'В режиме наблюдения время считается и видно, что было бы заблокировано, но роутер ничего не блокирует — удобно, пока правила настраиваются. '
+    + 'При переходе в наблюдение блокировки, лимиты скорости и приоритеты appquota снимаются.',
+    segmented([['dry-run', 'Наблюдение'], ['run', 'Блокировка']], cur, async m => {
+      if (m === 'run' && !confirm('Включить блокировку? Правила начнут действовать при следующем опросе роутера.')) return;
+      const err = await saveConfig(c => { c.mode = m; }, m === 'run' ? 'Блокировка включена' : 'Режим наблюдения: блокировки снимаются');
+      if (err) toast(err, true);
+    }, 'Режим работы'));
+}
+
+// ntceButton: the traffic classifier or its statistics are off (a new router, or switched off by hand)
+function ntceButton() {
+  const n = S.status.ntce || {};
+  if (new Date(S.status.last_poll).getFullYear() < 2000 || (n.service_enabled && n.stats_enabled)) return null;
+  return h('div', { class: 'lan-state' }, h('span', { class: 'chip status bad' }, n.service_enabled ? 'статистика выключена' : 'классификация выключена'),
+    h('button', { class: 'btn small primary', onclick: () => action('/api/ntce/enable', {}, 'Классификация трафика включена') }, 'Включить классификацию'));
+}
+
+function publishBlock() {
+  const p = S.status.publish || {};
+  const opened = p.url && location.host === new URL(p.url).host;
+  const publish = on => {
+    if (!on && opened && !confirm('Страница открыта через KeenDNS: после снятия публикации она перестанет открываться по этому адресу. Продолжить?')) return;
+    action('/api/publish', { on }, on ? 'Страница опубликована' : 'Публикация снята');
+  };
+  let body;
+  if (!p.keendns && !p.on) {
+    body = h('p', { class: 'muted note' }, 'У роутера нет имени KeenDNS. Зарегистрируйте его в разделе «Доменное имя» веб-панели роутера, затем вернитесь сюда.');
+  } else if (!p.on) {
+    body = h('div', { class: 'lan-state' }, h('span', { class: 'muted' }, `Не опубликована. Адрес будет https://appquota.${p.keendns}`),
+      h('button', { class: 'btn small primary', onclick: () => publish(true) }, 'Опубликовать'));
+  } else {
+    body = [
+      h('div', { class: 'lan-state' }, h('span', { class: 'chip status good' }, 'опубликована'),
+        p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener' }, p.url) : null,
+        h('button', { class: 'btn small', onclick: () => publish(false) }, 'Снять публикацию')),
+      p.auth ? h('p', { class: 'muted note' }, 'Прокси спрашивает пароль роутера ещё до страницы (так его настраивали раньше). «Опубликовать заново» уберёт лишний запрос: у страницы свой вход.') : null,
+      p.upstream ? h('p', { class: 'muted note' }, `Прокси ведёт на ${p.upstream}, а сервис слушает другой адрес. «Опубликовать заново» исправит это.`) : null,
+      p.auth || p.upstream ? h('button', { class: 'btn small', onclick: () => publish(true) }, 'Опубликовать заново') : null,
+    ];
+  }
+  return settingsBlock('Доступ из интернета',
+    'Страница на поддомене KeenDNS роутера, по HTTPS с сертификатом роутера. Вход — та же форма с паролем пользователя роутера.', body);
+}
+
+// waitRestart reloads the page once the service is back after an update (it stops, the supervisor starts the
+// new binary). Sessions live in memory: the sign-in form follows.
+function waitRestart() {
+  let down = false;
+  const t0 = Date.now();
+  const tick = async () => {
+    let up = false;
+    try { await fetch('/api/health', { cache: 'no-store' }); up = true; } catch (e) { down = true; }
+    if (up && (down || Date.now() - t0 > 20000)) { location.reload(); return; }
+    if (Date.now() - t0 > 120000) { toast('Сервис не отвечает после обновления — обновите страницу позже', true); return; }
+    setTimeout(tick, 2000);
+  };
+  setTimeout(tick, 2000);
+}
+
+function updateBlock() {
+  const sys = S.system, rel = S.rel;
+  if (!sys) return null;
+  const check = async () => {
+    try { S.rel = await api('GET', '/api/update'); } catch (e) { toast(e.message, true); return; }
+    if (!S.rel.newer) toast('Установлена последняя версия');
+    render();
+  };
+  const install = async () => {
+    if (!confirm(`Установить ${rel.latest}? Сервис перезапустится, войти нужно будет заново.`)) return;
+    S.updating = true; render();
+    try {
+      await api('POST', '/api/update', { tag: rel.latest });
+      toast(`Версия ${rel.latest} установлена, сервис перезапускается…`);
+      waitRestart();
+    } catch (e) { S.updating = false; render(); toast(e.message, true); }
+  };
+  const method = { ipk: 'пакет opkg (Entware)', entware: 'архив и install.sh (Entware)', opt: 'архив /opt из веб-панели роутера' }[sys.install] || sys.install;
+  let act;
+  if (!sys.can_update) act = h('p', { class: 'muted note' }, 'Обновление из веб-интерфейса недоступно для этой сборки.');
+  else if (rel && rel.newer) {
+    act = h('div', { class: 'lan-state' }, h('span', { class: 'chip status warn' }, `доступна ${rel.latest}`),
+      rel.url ? h('a', { href: rel.url, target: '_blank', rel: 'noopener' }, 'что нового') : null,
+      h('button', { class: 'btn small primary', disabled: !!S.updating, onclick: install }, S.updating ? 'Устанавливается…' : `Установить ${rel.latest}`));
+  } else {
+    act = h('div', { class: 'lan-state' }, rel ? h('span', { class: 'muted' }, `Последняя версия — ${rel.latest}`) : null,
+      h('button', { class: 'btn small', onclick: check }, 'Проверить обновления'));
+  }
+  return settingsBlock('Обновление', null,
+    h('dl', { class: 'kv' }, h('dt', {}, 'Установлена'), h('dd', {}, sys.version), h('dt', {}, 'Способ установки'), h('dd', {}, method)),
+    act,
+    sys.install === 'ipk' && sys.can_update ? h('p', { class: 'muted note' }, 'После обновления отсюда opkg продолжает показывать прежнюю версию пакета — на работу это не влияет.') : null);
+}
+
+function removeBlock() {
+  const sys = S.system;
+  if (!sys) return null;
+  if (!sys.can_remove) {
+    return settingsBlock('Удаление', 'appquota установлен пакетом opkg: удалите его в SSH Entware командой opkg remove appquota — она же снимет блокировки и вернёт профили устройств.');
+  }
+  const remove = async () => {
+    if (!confirm('Удалить appquota с роутера? Блокировки, профили, лимиты скорости и приоритеты appquota снимаются, настройки и история удаляются.')) return;
+    let r;
+    try { r = await api('POST', '/api/remove', {}); } catch (e) { toast(e.message, true); return; }
+    S.removed = true;
+    document.getElementById('view').replaceChildren(h('div', { class: 'banner' }, 'appquota удалён с роутера: страница больше не откроется.',
+      r && r.install === 'opt' ? h('p', {}, 'Если накопитель для OPKG больше не нужен, отключите его на странице OPKG веб-панели роутера (команда no opkg disk).') : null));
+  };
+  return settingsBlock('Удаление', 'Снимает всё, что appquota сделал на роутере, удаляет публикацию KeenDNS, файлы программы, настройки и историю.',
+    h('button', { class: 'btn danger solid', onclick: remove }, 'Удалить appquota'));
+}
+
 const REPO_URL = 'https://github.com/diaskooo/app-quota-keenetic';
 
 function viewAbout() {
@@ -1460,12 +1576,14 @@ function viewSettings() {
   return [
     h('div', { class: 'page-head' }, h('h1', {}, 'Настройки')),
     ...banners(),
+    modeBlock(),
     settingsBlock('Пауза', 'Снять все блокировки, продолжая считать время.',
       h('button', {
         class: 'btn' + (st.paused ? ' primary' : ''),
         onclick: () => action('/api/pause', { paused: !st.paused }, st.paused ? 'Блокировки снова действуют' : 'Пауза включена'),
       }, st.paused ? 'Возобновить' : 'Поставить на паузу')),
     settingsBlock('Учёт', null,
+      ntceButton(),
       field('Опрашивать роутер', h('select', { onchange: e => { f.poll = +e.target.value; syncSaveBar(); } },
         [60, 120, 300, 600].map(v => h('option', { value: v, selected: v === f.poll ? 'selected' : null }, `раз в ${v / 60} мин`))),
       'Чаще — точнее момент блокировки, но больше нагрузка на роутер.'),
@@ -1475,13 +1593,15 @@ function viewSettings() {
       checkItem('Включать службу классификации трафика, если роутер её выключил', 'Не чаще раза в час.',
         { checked: f.rec, onchange: e => { f.rec = e.target.checked; syncSaveBar(); } })),
     lanBlock(f),
+    publishBlock(),
     qosBlock(),
+    updateBlock(),
     settingsBlock('Диагностика', null,
       kv([
         ['Версия', st.version], ['Режим', st.mode === 'run' ? 'блокировка (run)' : 'наблюдение (dry-run)'],
         ['Запущен', fmtTime(st.started_at)], ['Последний опрос', fmtTime(st.last_poll)], ['Опросов', String(st.polls)],
         ['Аптайм роутера', fmtUptime(st.router_uptime)], ['Часы', st.clock_synced ? 'синхронизированы' : 'НЕ синхронизированы'],
-        ['Служба NTCE', st.ntce.service_enabled ? `работает, устройств в базе: ${st.ntce.database_hosts}` : 'ВЫКЛЮЧЕНА'],
+        ['Служба NTCE', !st.ntce.service_enabled ? 'ВЫКЛЮЧЕНА' : !st.ntce.stats_enabled ? 'работает, статистика ВЫКЛЮЧЕНА' : `работает, устройств в базе: ${st.ntce.database_hosts}`],
         ['Память сервиса', kb(dg.rss_kb)], ['Свободно на роутере', dg.mem_available_kb ? `${kb(dg.mem_available_kb)} из ${kb(dg.mem_total_kb)}` : null],
         ['Ошибка опроса', st.last_error], ['Ошибка блокировки', st.enforce_error],
       ]),
@@ -1495,6 +1615,7 @@ function viewSettings() {
           if (confirm('Снять все блокировки и отключить сервис? Вернуть можно только переустановкой.')) action('/api/uninstall', {}, 'Сервис отключён, профили удалены');
         },
       }, 'Отключить и удалить профили')),
+    removeBlock(),
     // the panel's save bar: pinned to the bottom while the form has unsaved changes
     h('div', { class: 'savebar', id: 'savebar', hidden: !settingsDirty(f) },
       h('div', { class: 'err', role: 'alert' }, f.err),

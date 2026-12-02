@@ -33,6 +33,7 @@ type fakeCtl struct {
 	histDays  int
 	trafficQ  service.TrafficQuery
 	loginErr  error
+	setupErr  error
 }
 
 func (f *fakeCtl) Wake() { f.calls = append(f.calls, "wake") }
@@ -114,6 +115,14 @@ func (f *fakeCtl) Apply(ctx context.Context) error {
 func (f *fakeCtl) Uninstall(ctx context.Context) error {
 	f.calls = append(f.calls, "uninstall")
 	return nil
+}
+func (f *fakeCtl) EnableNTCE(ctx context.Context) error {
+	f.calls = append(f.calls, "ntce")
+	return f.setupErr
+}
+func (f *fakeCtl) SetPublish(ctx context.Context, on bool) error {
+	f.calls = append(f.calls, fmt.Sprintf("publish:%v", on))
+	return f.setupErr
 }
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }

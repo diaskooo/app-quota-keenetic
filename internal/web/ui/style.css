@@ -169,6 +169,7 @@ main[data-layout="page"] { max-width: none; }
 .block-desc { color: var(--text); }
 .page-desc, .block-desc, .page-block > dl.kv { max-width: 800px; }
 .page-block > dl.kv { margin: 0; }
+.page-block > dl.kv + .lan-state, .page-block > dl.kv + p.note { margin-top: 16px; }
 /* «О модуле»: the feature list reads as the README's, one feature per line */
 ul.features { max-width: 800px; margin: 0; padding-left: 20px; }
 ul.features li { margin: 0 0 8px; }

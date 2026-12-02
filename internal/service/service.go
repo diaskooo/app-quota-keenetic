@@ -35,10 +35,12 @@ const (
 	FastPoll = time.Minute
 )
 
-// Modes.
+// Modes (config "mode"; the start mode applies while the config has none).
 const (
-	ModeDryRun = "dry-run" // account and evaluate, never change the router
-	ModeRun    = "run"     // account, evaluate and enforce
+	// ModeDryRun accounts and evaluates without blocking: the router is changed only to take back what an
+	// earlier run mode set (profiles, speed limits, priorities).
+	ModeDryRun = store.ModeDryRun
+	ModeRun    = store.ModeRun // account, evaluate and enforce
 )
 
 // Paths are the files the service persists.
@@ -56,7 +58,7 @@ type Service struct {
 	now     func() time.Time
 	log     *log.Logger
 	version string
-	mode    string
+	mode    string // start mode: used while the config has no "mode"
 	retry   time.Duration
 
 	mu       sync.Mutex
@@ -85,7 +87,7 @@ type Options struct {
 	Now     func() time.Time // defaults to time.Now
 	Log     *log.Logger      // defaults to stderr
 	Version string
-	Mode    string        // ModeDryRun (default) or ModeRun
+	Mode    string        // start mode while the config has no "mode": ModeDryRun (default) or ModeRun
 	Retry   time.Duration // delay after an incomplete cycle; defaults to RetryEvery
 
 	// BindLAN starts serving the page on the home-network address ("" = stop); nil means "lan_listen" can be
@@ -126,7 +128,8 @@ func New(o Options) (*Service, error) {
 		version: o.Version, mode: o.Mode, retry: o.Retry, st: st, zone: time.Local, wake: make(chan struct{}, 1),
 		bindLAN: o.BindLAN, lanAddrs: o.LANAddrs,
 	}
-	s.status = Status{Version: o.Version, Mode: o.Mode, StartedAt: o.Now()}
+	// the mode in force from the start, not after the first poll: the startup log line reports it
+	s.status = Status{Version: o.Version, Mode: s.modeLocked(), StartedAt: o.Now()}
 	return s, nil
 }
 
@@ -296,6 +299,7 @@ func (s *Service) observeLocked(now time.Time, rs router.State) {
 	s.status.Uptime = rs.Uptime
 	s.status.ClockSynced = rs.Synced
 	s.status.NTCE = rs.NTCE
+	s.status.Publish = publishStatus(rs, s.cfg.Listen)
 	s.status.LastError = ""
 	if rs.Zone != nil {
 		s.zone = rs.Zone
@@ -312,7 +316,7 @@ func (s *Service) setError(now time.Time, err error) {
 // recoverNTCELocked re-enables the classifier if the router switched it off (memory watcher), at most once per
 // RecoverEvery, when allowed by config and in run mode (R24).
 func (s *Service) recoverNTCELocked(ctx context.Context, now time.Time, rs router.State) {
-	if rs.NTCE.ServiceEnabled || s.mode != ModeRun || !s.cfg.NTCEAutorecover || s.st.Uninstalled {
+	if rs.NTCE.ServiceEnabled || s.modeLocked() != ModeRun || !s.cfg.NTCEAutorecover || s.st.Uninstalled {
 		return
 	}
 	if now.Unix()-s.st.LastRecover < int64(RecoverEvery/time.Second) {
@@ -599,9 +603,10 @@ func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.St
 	ch := changes{profiles: enforce.Plan(rs.Filter, desired)}
 	ch.shapes, ch.shapeLeases = enforce.PlanShapes(rs.Shapes, shapes, s.st.Shapes)
 	ch.qos, ch.qosLease = enforce.PlanQoS(rs.QoS, s.qosWantLocked(now), s.st.QoS)
-	if s.mode != ModeRun {
+	if s.modeLocked() != ModeRun {
 		s.status.Pending = slices.Concat(ch.profiles, ch.shapes, ch.qos)
 		s.recordBlocksLocked(now, decisions, func(store.Rule) bool { return false })
+		s.releaseLocked(ctx, rs)
 		return
 	}
 	s.status.Pending = nil
@@ -614,6 +619,29 @@ func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.St
 		}
 		return ok.profiles
 	})
+}
+
+// modeLocked is the mode in force: the config's, else the start mode.
+func (s *Service) modeLocked() string {
+	if s.cfg.Mode != "" {
+		return s.cfg.Mode
+	}
+	return s.mode
+}
+
+// releaseLocked takes back what run mode set on the router — managed profiles (also leftovers), speed limits and
+// IntelliQoS priorities under a lease — when the mode is switched to dry-run: observation never blocks. Nothing
+// is sent when appquota holds nothing.
+func (s *Service) releaseLocked(ctx context.Context, rs router.State) {
+	ch := changes{profiles: enforce.Plan(rs.Filter, nil)}
+	ch.shapes, ch.shapeLeases = enforce.PlanShapes(rs.Shapes, nil, s.st.Shapes)
+	ch.qos, ch.qosLease = enforce.PlanQoS(rs.QoS, nil, s.st.QoS)
+	if len(ch.profiles)+len(ch.shapes)+len(ch.qos) == 0 && maps.Equal(ch.shapeLeases, s.st.Shapes) && ch.qosLease.Equal(s.st.QoS) {
+		return
+	}
+	s.status.EnforceError = ""
+	s.applyLocked(ctx, ch)
+	s.log.Printf("режим наблюдения: блокировки, лимиты скорости и приоритеты appquota сняты")
 }
 
 // qosWantLocked are the IntelliQoS priorities the schedule asks for at local time now; none while paused,
@@ -793,12 +821,12 @@ func (s *Service) recordBlocksLocked(now time.Time, decisions map[string]policy.
 		ivs := s.st.Blocks[r.ID]
 		open := len(ivs) > 0 && ivs[len(ivs)-1].To == 0
 		ok := applied(r)
-		blocked := decisions[r.ID].Blocked && ok && s.mode == ModeRun
+		blocked := decisions[r.ID].Blocked && ok && s.modeLocked() == ModeRun
 		switch {
 		case blocked && !open:
 			s.st.Blocks[r.ID] = append(ivs, store.Interval{From: m})
 			s.dirty = true
-		case !blocked && open && (ok || s.mode != ModeRun):
+		case !blocked && open && (ok || s.modeLocked() != ModeRun):
 			ivs[len(ivs)-1].To = m
 			s.dirty = true
 		}
@@ -925,6 +953,7 @@ type Status struct {
 	Rules        []RuleStatus      `json:"rules"`
 	QoS          []QoSStatus       `json:"qos"` // IntelliQoS schedule entries
 	LAN          LANStatus         `json:"lan"`
+	Publish      PublishStatus     `json:"publish"` // the page on KeenDNS
 }
 
 // LANStatus is the state of the page on the home-network address (config "lan_listen").
@@ -992,14 +1021,19 @@ type HostStatus struct {
 func (s *Service) updateStatusLocked(now time.Time) {
 	date, start, end := usage.Day(now, s.zone)
 	s.status.Today = date
+	s.status.Mode = s.modeLocked()
 	s.status.Paused = s.st.Paused
 	s.status.Uninstalled = s.st.Uninstalled
 	s.status.Warnings = nil
 	if !s.status.ClockSynced {
 		s.status.Warnings = append(s.status.Warnings, "Часы роутера не синхронизированы: учёт приостановлен, блокировки не меняются.")
 	}
-	if !s.status.NTCE.ServiceEnabled {
-		s.status.Warnings = append(s.status.Warnings, "Служба классификации трафика (NTCE) выключена: учёт и блокировки не работают. Включите: service ntce.")
+	switch {
+	case s.status.LastPoll.IsZero():
+	case !s.status.NTCE.ServiceEnabled:
+		s.status.Warnings = append(s.status.Warnings, "Служба классификации трафика (NTCE) выключена: учёт и блокировки не работают. Включите её кнопкой «Включить классификацию» в «Настройках».")
+	case !s.status.NTCE.StatsEnabled:
+		s.status.Warnings = append(s.status.Warnings, "Сбор статистики классификации трафика (NTCE) выключен: время не считается. Включите его кнопкой «Включить классификацию» в «Настройках».")
 	}
 	decisions := s.decisionsLocked(now)
 	rules := make([]RuleStatus, 0, len(s.cfg.Rules))

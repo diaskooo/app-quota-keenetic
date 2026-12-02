@@ -67,6 +67,7 @@ type Series struct {
 // NTCEHealth describes whether the traffic classifier is alive and accounting.
 type NTCEHealth struct {
 	ServiceEnabled bool `json:"service_enabled"` // "service ntce" present in running-config
+	StatsEnabled   bool `json:"stats_enabled"`   // statistics collector on: no "ntce stats disable" in running-config
 	DatabaseHosts  int  `json:"database_hosts"`  // hosts in the statistics database
 }
 
@@ -80,6 +81,8 @@ type State struct {
 	Filter  FilterConfig               // NTCE filter profiles and assignments from running-config
 	Shapes  map[string]Shape           // MAC -> host speed limit from running-config
 	QoS     map[string]int             // IntelliQoS groupset -> configured priority (absent = default)
+	Proxies map[string]Proxy           // web server reverse proxies ("ip http proxy") by name
+	KeenDNS string                     // the router's KeenDNS name ("<name>.keenetic.name"), "" if none
 }
 
 // Router is the only abstraction in the project: the real RCI client and a fake for tests.
@@ -97,4 +100,7 @@ type Router interface {
 	// UserTags lists the access tags of a Keenetic user ("http" = web interface, "cli", ...); nil when there is
 	// no such user in the configuration.
 	UserTags(ctx context.Context, login string) ([]string, error)
+	// SetProxy creates or changes the web server reverse proxy name, or removes it (p = nil), and saves the
+	// configuration.
+	SetProxy(ctx context.Context, name string, p *Proxy) error
 }
