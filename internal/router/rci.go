@@ -23,12 +23,16 @@ type RCI struct {
 	Tokens       *Tokens // RCI access token; nil = requests without a token
 }
 
+// requestTimeout caps one RCI request; callers bound their work with a context. On a router short of memory
+// (ndm partly in swap) the first request after a pause took 5–10 s and more (KN-2310, 5.2 Beta 5).
+const requestTimeout = 25 * time.Second
+
 // NewRCI returns a client for the given endpoint with a sane timeout.
 func NewRCI(endpoint string) *RCI {
 	if endpoint == "" {
 		endpoint = DefaultEndpoint
 	}
-	return &RCI{Endpoint: endpoint, Client: &http.Client{Timeout: 10 * time.Second}}
+	return &RCI{Endpoint: endpoint, Client: &http.Client{Timeout: requestTimeout}}
 }
 
 // stream sends a batch of commands and returns the response body for the caller to decode (and close).
@@ -300,9 +304,23 @@ func parseRunningConfig(raw json.RawMessage) ([]string, error) {
 	return rc.Show.RunningConfig.Message, nil
 }
 
-// UserTags implements Router: the "tag" lines of the user's block in running-config.
+// UserTags implements Router.
 func (c *RCI) UserTags(ctx context.Context, login string) ([]string, error) {
-	ans, err := c.do(ctx, []any{show(nil, "running-config")})
+	return queryUserTags(ctx, c.do, login)
+}
+
+// queryUserTags reads the user's tags from the user section of the configuration ("show rc user", a few hundred
+// bytes). running-config is tens of kilobytes: on a router short of memory (ndm in swap) building it takes 5–10 s,
+// which used up the login's time. Firmware without "show rc user" falls back to running-config.
+func queryUserTags(ctx context.Context, run func(context.Context, []any) ([]json.RawMessage, error), login string) ([]string, error) {
+	ans, err := run(ctx, []any{show(nil, "rc", "user")})
+	if err != nil {
+		return nil, err
+	}
+	if tags, ok, err := parseRCUserTags(ans[0], login); err != nil || ok {
+		return tags, err
+	}
+	ans, err = run(ctx, []any{show(nil, "running-config")})
 	if err != nil {
 		return nil, err
 	}
@@ -311,6 +329,46 @@ func (c *RCI) UserTags(ctx context.Context, login string) ([]string, error) {
 		return nil, err
 	}
 	return userTags(lines, login), nil
+}
+
+// parseRCUserTags reads {"show":{"rc":{"user":{"<login>":{"tag":[...]}}}}}; ok is false when the answer has no
+// user section (an error status instead: the command is not supported).
+func parseRCUserTags(raw json.RawMessage, login string) (tags []string, ok bool, err error) {
+	var a struct {
+		Show struct {
+			RC struct {
+				User map[string]json.RawMessage `json:"user"`
+			} `json:"rc"`
+		} `json:"show"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return nil, false, fmt.Errorf("parse show rc user: %w", err)
+	}
+	if a.Show.RC.User == nil {
+		return nil, false, nil
+	}
+	u, found := a.Show.RC.User[login]
+	if !found {
+		return nil, true, nil
+	}
+	var user struct {
+		Tag json.RawMessage `json:"tag"`
+	}
+	if err := json.Unmarshal(u, &user); err != nil {
+		return nil, false, fmt.Errorf("parse show rc user %q: %w", login, err)
+	}
+	if len(user.Tag) == 0 {
+		return []string{}, true, nil
+	}
+	// a list; a single string is accepted too
+	if err := json.Unmarshal(user.Tag, &tags); err != nil {
+		var one string
+		if json.Unmarshal(user.Tag, &one) != nil {
+			return nil, false, fmt.Errorf("parse show rc user %q: tag: %w", login, err)
+		}
+		tags = []string{one}
+	}
+	return tags, true, nil
 }
 
 // userTags finds "user <login>" and collects the "tag X" lines indented under it.

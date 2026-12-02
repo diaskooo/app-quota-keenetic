@@ -269,7 +269,8 @@ func localAddrs() ([]service.LANAddr, error) {
 // useRouterZone makes log timestamps use the router's local time zone (the Entware process has no TZ).
 // Called once before any goroutine starts; on failure logs stay in UTC.
 func useRouterZone(r router.Router, logger *log.Logger) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// as long as a poll cycle: a router short of memory builds State (running-config) for 5–10 s and more
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st, err := r.State(ctx)
 	if err != nil || st.Zone == nil {
