@@ -247,6 +247,7 @@ input[type=time] { width: auto; }
 .days button[aria-pressed="true"], .seg button[aria-pressed="true"] { z-index: 2; border-color: var(--primary); background: var(--menu-active); color: var(--primary); }
 .window { padding: 12px 0; border-top: 1px solid var(--stroke); }
 .window .row { margin-top: 8px; }
+.qos-edit { margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--stroke); }
 
 .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--offline); flex: none; }
 .dot.on { background: var(--online); }

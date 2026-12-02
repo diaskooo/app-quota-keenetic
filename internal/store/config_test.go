@@ -100,6 +100,25 @@ func TestParseConfigRejects(t *testing.T) {
 		{"speed on a blocking rule", func(s string) string {
 			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "throttle_kbps": {"down": 1024},`, 1)
 		}, `throttle_kbps задаётся только для action "throttle"`},
+		{"qos unknown group", func(s string) string {
+			return withQoS(s, `{"category": "video", "priority": 7, "enabled": true, "windows": [`+workHours+`]}`)
+		},
+			`неизвестная группа приложений "video"`},
+		{"qos priority out of range", func(s string) string {
+			return withQoS(s, `{"category": "streaming", "priority": 8, "enabled": true, "windows": [`+workHours+`]}`)
+		},
+			"priority должно быть от 1 до 7"},
+		{"qos without windows", func(s string) string {
+			return withQoS(s, `{"category": "streaming", "priority": 7, "enabled": true, "windows": []}`)
+		},
+			"не заданы интервалы времени"},
+		{"qos bad window", func(s string) string {
+			return withQoS(s, `{"category": "streaming", "priority": 7, "enabled": true, "windows": [{"days": ["mon"], "from": "9:00", "to": "18:00"}]}`)
+		}, "qos[0] (streaming) windows[0]: from должно быть HH:MM"},
+		{"qos group twice", func(s string) string {
+			e := `{"category": "streaming", "priority": 7, "enabled": true, "windows": [` + workHours + `]}`
+			return withQoS(s, e+", "+e)
+		}, "группа повторяется"},
 		{"bad target kind", func(s string) string {
 			return strings.Replace(s, `"kind": "application", "id": 28`, `"kind": "app", "id": 28`, 1)
 		}, `неизвестный тип цели "app"`},
@@ -232,5 +251,21 @@ func TestParseConfigThrottleAlways(t *testing.T) {
 	r := c.Rules[0]
 	if !r.Throttles() || r.Throttle.Shape() != (router.Shape{Rate: 2048, Upstream: 512}) {
 		t.Errorf("rule: %+v", r)
+	}
+}
+
+const workHours = `{"days": ["mon","tue","wed","thu","fri"], "from": "09:00", "to": "18:00"}`
+
+func withQoS(s, entries string) string {
+	return strings.Replace(s, `"version": 1`, `"version": 1, "qos": [`+entries+`]`, 1)
+}
+
+func TestParseConfigQoS(t *testing.T) {
+	c, err := ParseConfig([]byte(withQoS(validConfig, `{"category": "streaming", "priority": 7, "enabled": true, "windows": [`+workHours+`]}`)))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if len(c.QoS) != 1 || c.QoS[0].Category != "streaming" || c.QoS[0].Priority != 7 || !c.QoS[0].Enabled || len(c.QoS[0].Windows) != 1 {
+		t.Errorf("qos: %+v", c.QoS)
 	}
 }

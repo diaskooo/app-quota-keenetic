@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -40,7 +41,7 @@ func NewFake() *Fake {
 	return &Fake{
 		Data: map[Query][]Point{}, Fail: map[Query]error{}, FailCmd: map[string]error{},
 		St: State{Filter: FilterConfig{Profiles: map[string]*Profile{}, Hosts: map[string][]string{}, Interfaces: map[string]string{}},
-			Shapes: map[string]Shape{}},
+			Shapes: map[string]Shape{}, QoS: map[string]int{}},
 	}
 }
 
@@ -51,6 +52,7 @@ func (f *Fake) State(ctx context.Context) (State, error) {
 	st := f.St
 	st.Filter = f.St.Filter.Clone()
 	st.Shapes = CloneShapes(f.St.Shapes)
+	st.QoS = maps.Clone(f.St.QoS)
 	return st, f.StErr
 }
 
@@ -97,6 +99,13 @@ func (f *Fake) Exec(ctx context.Context, cmds []string) ([]ExecResult, error) {
 			continue
 		case "service ntce":
 			f.St.NTCE.ServiceEnabled = true
+			continue
+		}
+		if IsQoSCommand(c) {
+			if f.St.QoS == nil {
+				f.St.QoS = map[string]int{}
+			}
+			out[i].Err = ApplyQoSCommand(f.St.QoS, c)
 			continue
 		}
 		if IsShapeCommand(c) {

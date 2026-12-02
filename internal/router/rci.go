@@ -186,6 +186,7 @@ func parseState(ans []json.RawMessage) (State, error) {
 	st.NTCE.ServiceEnabled = hasLine(lines, "service ntce")
 	st.Filter = ParseFilter(lines)
 	st.Shapes = ParseShapes(lines)
+	st.QoS = ParseQoS(lines)
 	return st, nil
 }
 

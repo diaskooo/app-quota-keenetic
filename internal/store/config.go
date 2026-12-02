@@ -37,6 +37,17 @@ type Config struct {
 	NTCEAutorecover bool    `json:"ntce_autorecover"`
 	Groups          []Group `json:"groups"`
 	Rules           []Rule  `json:"rules"`
+	// QoS changes IntelliQoS priorities of application groupsets for the whole network on a schedule.
+	QoS []QoSEntry `json:"qos,omitempty"`
+}
+
+// QoSEntry gives an IntelliQoS groupset (router.QoSCategories) a priority during its windows; outside them the
+// owner's priority is back. One entry per groupset.
+type QoSEntry struct {
+	Category string   `json:"category"`
+	Priority int      `json:"priority"` // 1 = served first … 7 = served last
+	Enabled  bool     `json:"enabled"`
+	Windows  []Window `json:"windows"`
 }
 
 // Group is a set of devices sharing one quota per rule.
@@ -312,28 +323,51 @@ func (c *Config) Validate() error {
 		}
 		checkLimits("limit_min", r.LimitMin, 1440)
 		checkLimits("limit_mb", r.LimitMB, MaxLimitMB)
-		for wi, w := range r.Windows {
-			ww := fmt.Sprintf("%s windows[%d]", where, wi)
-			if len(w.Days) == 0 {
-				add("%s: не указаны дни", ww)
-			}
-			for _, d := range w.Days {
-				if !dayIDs[d] {
-					add("%s: неизвестный день %q (mon..sun)", ww, d)
-				}
-			}
-			if !hhmmRe.MatchString(w.From) || w.From == "24:00" {
-				add("%s: from должно быть HH:MM, получено %q", ww, w.From)
-			}
-			if !hhmmRe.MatchString(w.To) {
-				add("%s: to должно быть HH:MM или 24:00, получено %q", ww, w.To)
-			}
-			if w.From == w.To {
-				add("%s: пустое окно (from = to)", ww)
-			}
+		checkWindows(where, r.Windows, add)
+	}
+
+	qos := map[string]bool{}
+	for i, q := range c.QoS {
+		where := fmt.Sprintf("qos[%d] (%s)", i, q.Category)
+		if _, ok := router.QoSDefault(q.Category); !ok {
+			add("%s: неизвестная группа приложений %q", where, q.Category)
 		}
+		if qos[q.Category] {
+			add("%s: группа повторяется — объедините интервалы в одной записи", where)
+		}
+		qos[q.Category] = true
+		if q.Priority < router.QoSTop || q.Priority > router.QoSBottom {
+			add("%s: priority должно быть от %d до %d, получено %d", where, router.QoSTop, router.QoSBottom, q.Priority)
+		}
+		if len(q.Windows) == 0 {
+			add("%s: не заданы интервалы времени", where)
+		}
+		checkWindows(where, q.Windows, add)
 	}
 	return errors.Join(errs...)
+}
+
+func checkWindows(where string, ws []Window, add func(string, ...any)) {
+	for wi, w := range ws {
+		ww := fmt.Sprintf("%s windows[%d]", where, wi)
+		if len(w.Days) == 0 {
+			add("%s: не указаны дни", ww)
+		}
+		for _, d := range w.Days {
+			if !dayIDs[d] {
+				add("%s: неизвестный день %q (mon..sun)", ww, d)
+			}
+		}
+		if !hhmmRe.MatchString(w.From) || w.From == "24:00" {
+			add("%s: from должно быть HH:MM, получено %q", ww, w.From)
+		}
+		if !hhmmRe.MatchString(w.To) {
+			add("%s: to должно быть HH:MM или 24:00, получено %q", ww, w.To)
+		}
+		if w.From == w.To {
+			add("%s: пустое окно (from = to)", ww)
+		}
+	}
 }
 
 // validateLANListen accepts "<private IPv4>:<port>": a concrete address of the home network, never 0.0.0.0

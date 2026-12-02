@@ -120,6 +120,8 @@ func newDemo() *demo {
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 89, Short: "netflix"}},
 				LimitMin: &store.Limits{Weekday: 90, Weekend: 180}},
 		},
+		QoS: []store.QoSEntry{{Category: "streaming", Priority: 7, Enabled: true,
+			Windows: []store.Window{{Days: []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}, From: "09:00", To: "18:00"}}}},
 	}
 	now := time.Now()
 	d := &demo{cfg: cfg, start: now.Add(-26 * time.Hour), ov: map[string]store.Overrides{"tiktok": {BonusMin: 15}}}
@@ -189,6 +191,11 @@ func (d *demo) refresh(now time.Time) {
 		d.status.Rules = append(d.status.Rules, rs)
 	}
 	sort.SliceStable(d.status.Rules, func(i, j int) bool { return d.status.Rules[i].Name < d.status.Rules[j].Name })
+	d.status.QoS = []service.QoSStatus{}
+	for _, q := range d.cfg.QoS {
+		d.status.QoS = append(d.status.QoS, service.QoSStatus{Category: q.Category, Priority: q.Priority,
+			Active: q.Enabled && !d.status.Paused && policy.InWindows(q.Windows, noon)})
+	}
 }
 
 // --- web.Controller ----------------------------------------------------------------------------------

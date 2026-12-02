@@ -3,7 +3,7 @@
 
 const S = {
   tab: 'today', status: null, cfg: null, rev: '', hosts: null, hostByMac: {},
-  draft: null, draftErr: '', history: null, histRule: '', histDays: 30, histMetric: 'time', diag: null, busy: false,
+  draft: null, draftErr: '', qosDraft: null, history: null, histRule: '', histDays: 30, histMetric: 'time', diag: null, busy: false,
   login: '', started: false,
 };
 const DAYS = [['mon', 'Пн'], ['tue', 'Вт'], ['wed', 'Ср'], ['thu', 'Чт'], ['fri', 'Пт'], ['sat', 'Сб'], ['sun', 'Вс']];
@@ -11,6 +11,14 @@ const REASON = { limit: 'Время исчерпано', traffic: 'Трафик 
 const MIB = 1048576;
 // device speed presets of a throttle rule, kbit/s (the router accepts 64…100000)
 const RATES = [128, 256, 512, 1024, 2048, 3072, 5120, 10240, 20480, 51200];
+
+// IntelliQoS groupsets (names as in the router's web interface) and priorities: 1 is served first.
+const QOS_CAT = {
+  calling: ['Конференц-связь и телефония', 1], gaming: ['Игры', 2], streaming: ['Потоковое видео и аудио', 3],
+  work: ['Удалённая работа и обучение', 4], surfing: ['Интернет-серфинг', 5], other: ['Другие', 6], filetransfering: ['Обмен файлами', 7],
+};
+const QOS_PRIO = ['', 'наивысший', 'критичный', 'высокий', 'выше среднего', 'средний', 'обычный', 'низкий'];
+function qosPrio(p) { return `${p} — ${QOS_PRIO[p]}`; }
 
 // fmtKbps: 512 → "512 Кбит/с", 1024 → "1 Мбит/с", 1536 → "1,5 Мбит/с".
 function fmtKbps(kbps) {
@@ -191,6 +199,13 @@ function viewToday() {
     out.push(h('div', { class: 'card' }, 'Правил пока нет. ', h('button', { class: 'btn primary', onclick: () => { setTab('rules'); startRule(); } }, 'Создать правило')));
   }
   for (const r of st.rules) out.push(ruleCard(r));
+  const qos = (st.qos || []).filter(q => q.active);
+  if (qos.length) {
+    out.push(h('div', { class: 'card' },
+      h('div', { class: 'row between' }, h('div', { class: 'title' }, 'Приоритеты приложений'), h('span', { class: 'chip status warn' }, 'по расписанию')),
+      h('ul', { class: 'hosts' }, qos.map(q => h('li', {}, h('span', {}, (QOS_CAT[q.category] || [q.category])[0]), h('span', {}, qosPrio(q.priority))))),
+      h('div', { class: 'muted' }, 'Для всей сети, пока идёт интервал; потом вернётся прежний приоритет. Скорость не ограничивается: приоритет решает, кого роутер обслуживает первым, когда канал загружен.')));
+  }
   out.push(...strangers());
   if ((st.events || []).length) {
     out.push(h('h2', {}, 'События'), h('div', { class: 'card' }, h('ul', { class: 'hosts' },
@@ -288,6 +303,22 @@ function strangers() {
         h('button', { class: 'btn', onclick: () => { localStorage.setItem(IGNORED_KEY, JSON.stringify([...skip, x.mac])); render(); } }, 'Скрыть'))));
   }
   return out.length ? [h('h2', {}, 'Устройства без ограничений'), ...out] : [];
+}
+
+// windowsEditor edits a list of time windows in place: days, from, to; def is the window "+" adds.
+function windowsEditor(ws, def) {
+  return [
+    ws.map((w, i) => h('div', { class: 'window' },
+      h('div', { class: 'days' }, DAYS.map(([id, label]) => h('button', {
+        type: 'button', 'aria-pressed': String(w.days.includes(id)),
+        onclick: () => { w.days = w.days.includes(id) ? w.days.filter(x => x !== id) : DAYS.map(x => x[0]).filter(x => x === id || w.days.includes(x)); render(); },
+      }, label))),
+      h('div', { class: 'row' }, 'с', h('input', { type: 'time', value: w.from, onchange: e => { w.from = e.target.value; } }),
+        'до', h('input', { type: 'time', value: w.to === '24:00' ? '00:00' : w.to, onchange: e => { w.to = e.target.value === '00:00' ? '24:00' : e.target.value; } }),
+        h('button', { class: 'btn danger', onclick: () => { ws.splice(i, 1); render(); } }, 'Убрать')))),
+    h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: () => { ws.push(clone(def)); render(); } }, '+ Интервал времени')),
+    h('div', { class: 'muted' }, 'Интервал, который заканчивается раньше, чем начинается, переходит через полночь (например 20:00–02:00).'),
+  ];
 }
 
 // ---------- Rules ----------
@@ -469,15 +500,6 @@ function viewRuleEditor() {
     ] : null,
   ];
 
-  const windows = d.windows.map((w, i) => h('div', { class: 'window' },
-    h('div', { class: 'days' }, DAYS.map(([id, label]) => h('button', {
-      type: 'button', 'aria-pressed': String(w.days.includes(id)),
-      onclick: () => { w.days = w.days.includes(id) ? w.days.filter(x => x !== id) : DAYS.map(x => x[0]).filter(x => x === id || w.days.includes(x)); render(); },
-    }, label))),
-    h('div', { class: 'row' }, 'с', h('input', { type: 'time', value: w.from, onchange: e => { w.from = e.target.value; } }),
-      'до', h('input', { type: 'time', value: w.to === '24:00' ? '00:00' : w.to, onchange: e => { w.to = e.target.value === '00:00' ? '24:00' : e.target.value; } }),
-      h('button', { class: 'btn danger', onclick: () => { d.windows.splice(i, 1); render(); } }, 'Убрать'))));
-
   return [
     h('h2', {}, d._new ? 'Новое правило' : 'Правило: ' + d.name),
     h('div', { class: 'card' },
@@ -501,9 +523,7 @@ function viewRuleEditor() {
       actionBlock,
       h('label', { class: 'field' }, 'Когда разрешено пользоваться'),
       d.windows.length ? null : h('div', { class: 'muted' }, 'Весь день (в пределах лимита).'),
-      windows,
-      h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: () => { d.windows.push({ days: DAYS.map(x => x[0]), from: '07:00', to: '22:00' }); render(); } }, '+ Интервал времени')),
-      h('div', { class: 'muted' }, 'Интервал, который заканчивается раньше, чем начинается, переходит через полночь (например 20:00–02:00).'),
+      windowsEditor(d.windows, { days: DAYS.map(x => x[0]), from: '07:00', to: '22:00' }),
       h('details', {}, h('summary', { class: 'muted' }, 'Дополнительно'),
         h('label', { class: 'field' }, 'Порог активной минуты, КБ (пусто — общий из настроек)'),
         h('input', { type: 'number', min: 1, step: 64, value: d.threshold_bytes ? Math.round(d.threshold_bytes / 1024) : '', oninput: e => { const v = parseInt(e.target.value, 10); d.threshold_bytes = v > 0 ? v * 1024 : 0; } })),
@@ -1016,6 +1036,64 @@ function lanCard() {
     h('div', { class: 'actions' }, h('button', { class: 'btn primary', onclick: save }, 'Сохранить')));
 }
 
+// ---------- Settings: IntelliQoS priorities on a schedule (config "qos") ----------
+function qosText(q) { return `${qosPrio(q.priority)} · ${windowsText(q.windows)}`; }
+
+function qosCard() {
+  const list = S.cfg.qos || [];
+  const d = S.qosDraft;
+  const used = new Set(list.map(q => q.category));
+  const save = async (mutate, msg) => {
+    const err = await saveConfig(cc => { cc.qos = cc.qos || []; mutate(cc.qos); if (!cc.qos.length) delete cc.qos; }, msg);
+    if (err) { if (S.qosDraft) { S.qosDraft.err = err; render(); } else toast(err, true); return; }
+    S.qosDraft = null; render();
+  };
+  let editor = null;
+  if (d) {
+    const cats = Object.keys(QOS_CAT).filter(c => c === d.category || !used.has(c) || c === d.was);
+    editor = h('div', { class: 'qos-edit' },
+      h('label', { class: 'field' }, 'Группа приложений'),
+      h('select', { onchange: e => { d.category = e.target.value; render(); } }, cats.map(c => h('option', { value: c, selected: c === d.category ? 'selected' : null }, QOS_CAT[c][0]))),
+      h('label', { class: 'field' }, 'Приоритет в эти часы'),
+      h('select', { onchange: e => { d.priority = +e.target.value; } }, [1, 2, 3, 4, 5, 6, 7].map(p => h('option', { value: p, selected: p === d.priority ? 'selected' : null }, qosPrio(p)))),
+      h('div', { class: 'muted' }, `По умолчанию у группы — ${qosPrio(QOS_CAT[d.category][1])}. Вне интервалов действует приоритет, заданный в веб-интерфейсе роутера.`),
+      h('label', { class: 'field' }, 'Когда'),
+      windowsEditor(d.windows, { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '09:00', to: '18:00' }),
+      d.err ? h('div', { class: 'err' }, d.err) : null,
+      h('div', { class: 'actions' },
+        h('button', {
+          class: 'btn primary', onclick: () => {
+            const e = { category: d.category, priority: d.priority, enabled: d.enabled, windows: d.windows };
+            save(q => { const i = q.findIndex(x => x.category === d.was); if (i >= 0) q[i] = e; else q.push(e); }, 'Приоритет сохранён');
+          },
+        }, 'Сохранить'),
+        h('button', { class: 'btn', onclick: () => { S.qosDraft = null; render(); } }, 'Отмена')));
+  }
+  const free = Object.keys(QOS_CAT).filter(c => !used.has(c));
+  return h('div', { class: 'card' },
+    h('div', { class: 'title' }, 'Приоритеты по расписанию'),
+    h('div', { class: 'muted' }, 'IntelliQoS роутера: в заданные часы группа приложений получает другой приоритет — для всей сети. '
+      + 'Скорость не ограничивается: при загруженном канале группы с низким приоритетом обслуживаются последними. Нужна включённая «Приоритизация приложений» на странице IntelliQoS роутера.'),
+    list.length ? h('ul', { class: 'hosts' }, list.map(q => h('li', {},
+      h('span', { class: 'grow' }, h('div', {}, (QOS_CAT[q.category] || [q.category])[0]), h('div', { class: 'muted' }, qosText(q))),
+      h('span', { class: 'row' },
+        h('label', { class: 'switch' }, h('input', {
+          type: 'checkbox', checked: q.enabled, 'aria-label': 'включено',
+          onchange: e => save(x => { x.find(y => y.category === q.category).enabled = e.target.checked; }, e.target.checked ? 'Расписание включено' : 'Расписание выключено'),
+        })),
+        h('button', { class: 'btn', onclick: () => { S.qosDraft = Object.assign(clone(q), { was: q.category, err: '' }); render(); } }, 'Изменить'),
+        h('button', {
+          class: 'btn danger', onclick: () => { if (confirm(`Убрать расписание для «${(QOS_CAT[q.category] || [q.category])[0]}»?`)) save(x => { x.splice(x.findIndex(y => y.category === q.category), 1); }, 'Расписание удалено'); },
+        }, 'Удалить'))))) : null,
+    editor || (free.length ? h('div', { class: 'actions' }, h('button', {
+      class: 'btn', onclick: () => {
+        const cat = free.includes('streaming') ? 'streaming' : free[0];
+        S.qosDraft = { category: cat, priority: 7, enabled: true, windows: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '09:00', to: '18:00' }], was: null, err: '' };
+        render();
+      },
+    }, '+ Расписание приоритета')) : null));
+}
+
 // ---------- Settings ----------
 function viewSettings() {
   const st = S.status, c = S.cfg, dg = S.diag || {};
@@ -1046,6 +1124,7 @@ function viewSettings() {
         },
       }, 'Сохранить'))),
     lanCard(),
+    qosCard(),
     h('div', { class: 'card' },
       h('div', { class: 'title' }, 'Диагностика'),
       kv([
@@ -1063,7 +1142,7 @@ function viewSettings() {
         h('button', { class: 'btn', onclick: logout }, 'Выйти'))),
     h('div', { class: 'card' },
       h('div', { class: 'title' }, 'Отключение'),
-      h('div', { class: 'muted' }, 'Снимает все блокировки и удаляет профили appquota с роутера. Собственные профили фильтра не меняются. Сервис перестанет блокировать до переустановки.'),
+      h('div', { class: 'muted' }, 'Снимает все блокировки и удаляет профили appquota с роутера, возвращает прежние лимиты скорости устройств и приоритеты приложений. Собственные профили фильтра не меняются. Сервис перестанет блокировать до переустановки.'),
       h('div', { class: 'actions' }, h('button', {
         class: 'btn danger solid', disabled: st.uninstalled, onclick: () => {
           if (confirm('Снять все блокировки и отключить сервис? Вернуть можно только переустановкой.')) action('/api/uninstall', {}, 'Сервис отключён, профили удалены');

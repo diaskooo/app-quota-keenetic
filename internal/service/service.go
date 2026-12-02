@@ -9,6 +9,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -525,7 +526,8 @@ func (s *Service) managedHostsLocked() map[string]bool {
 
 // enforceLocked computes the desired blocks and speed limits and applies the minimal router changes: each
 // blocked host gets its managed profile aq_<mac> as an additional filter profile (the host's own profiles are
-// never touched); each host of a throttle rule in force gets a speed limit under a lease (enforce.PlanShapes).
+// never touched); each host of a throttle rule in force gets a speed limit under a lease (enforce.PlanShapes);
+// each IntelliQoS entry in its windows gives its groupset a priority under a lease (enforce.PlanQoS).
 // In dry-run it only reports what it would do.
 func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.State) {
 	decisions := s.decisionsLocked(now)
@@ -558,23 +560,39 @@ func (s *Service) enforceLocked(ctx context.Context, now time.Time, rs router.St
 		}
 	}
 
-	cmds := enforce.Plan(rs.Filter, desired)
-	shapeCmds, leases := enforce.PlanShapes(rs.Shapes, shapes, s.st.Shapes)
+	ch := changes{profiles: enforce.Plan(rs.Filter, desired)}
+	ch.shapes, ch.shapeLeases = enforce.PlanShapes(rs.Shapes, shapes, s.st.Shapes)
+	ch.qos, ch.qosLeases = enforce.PlanQoS(rs.QoS, s.qosWantLocked(now), s.st.QoS)
 	if s.mode != ModeRun {
-		s.status.Pending = append(cmds, shapeCmds...)
+		s.status.Pending = slices.Concat(ch.profiles, ch.shapes, ch.qos)
 		s.recordBlocksLocked(now, decisions, func(store.Rule) bool { return false })
 		return
 	}
 	s.status.Pending = nil
 	s.status.EnforceError = ""
-	profilesOK, shapesOK := s.applyLocked(ctx, cmds, shapeCmds, leases)
+	ok := s.applyLocked(ctx, ch)
 	// a router without the traffic shaper must not stop the accounting of blocking rules, and vice versa
 	s.recordBlocksLocked(now, decisions, func(r store.Rule) bool {
 		if r.Throttles() {
-			return shapesOK
+			return ok.shapes
 		}
-		return profilesOK
+		return ok.profiles
 	})
+}
+
+// qosWantLocked are the IntelliQoS priorities the schedule asks for at local time now; none while paused,
+// switched off or uninstalled.
+func (s *Service) qosWantLocked(now time.Time) map[string]int {
+	want := map[string]int{}
+	if s.st.Paused || !s.cfg.Enabled || s.st.Uninstalled {
+		return want
+	}
+	for _, q := range s.cfg.QoS {
+		if q.Enabled && policy.InWindows(q.Windows, now.In(s.zone)) {
+			want[q.Category] = q.Priority
+		}
+	}
+	return want
 }
 
 // slowest is the stricter of two speed limits in each direction (zero Shape = none yet).
@@ -585,51 +603,78 @@ func slowest(a, b router.Shape) router.Shape {
 	return router.Shape{Rate: min(a.Rate, b.Rate), Upstream: min(a.Up(), b.Up())}.Normalize()
 }
 
-// applyLocked sends profile and speed-limit commands in one batch with a configuration save; leases are the
-// speed-limit leases to hold once the commands succeed. Before speed-limit commands are sent the leases they
-// touch are saved as pending: if the process dies right after the command, the next start still knows the
-// limit is appquota's and what to put back. It reports separately whether the profiles and the speed limits
-// were applied (and saved on the router).
-func (s *Service) applyLocked(ctx context.Context, cmds, shapeCmds []string, leases map[string]store.ShapeLease) (profilesOK, shapesOK bool) {
+// changes are the router commands of one cycle: filter profiles, and the owned settings (speed limits, IntelliQoS
+// priorities) with the leases to hold once their commands succeed.
+type changes struct {
+	profiles    []string
+	shapes      []string
+	shapeLeases map[string]store.ShapeLease
+	qos         []string
+	qosLeases   map[string]store.QoSLease
+}
+
+// applied tells which parts of the changes the router now holds (and saved).
+type applied struct{ profiles, shapes, qos bool }
+
+// applyLocked sends the changes in one batch with a configuration save. Before commands for owned settings are
+// sent the leases they touch are saved as pending: if the process dies right after the command, the next start
+// still knows the setting is appquota's and what to put back. Each part is reported separately.
+func (s *Service) applyLocked(ctx context.Context, ch changes) applied {
 	var problems []string
-	shapesOK = true
-	if len(shapeCmds) > 0 {
-		pre := pendingLeases(s.st.Shapes, leases, shapeCmds)
-		if !maps.Equal(pre, s.st.Shapes) {
-			s.st.Shapes = pre
+	ok := applied{profiles: true, shapes: true, qos: true}
+	if len(ch.shapes) > 0 || len(ch.qos) > 0 {
+		preShapes := pendingLeases(s.st.Shapes, ch.shapeLeases, touchedHosts(ch.shapes))
+		preQoS := pendingLeases(s.st.QoS, ch.qosLeases, touchedQoS(ch.qos))
+		if !maps.Equal(preShapes, s.st.Shapes) || !maps.Equal(preQoS, s.st.QoS) {
+			s.st.Shapes, s.st.QoS = preShapes, preQoS
 			s.dirty = true
 			if err := s.saveLocked(); err != nil {
-				// without a saved lease a limit set now could later be taken for the owner's own
-				problems = append(problems, fmt.Sprintf("лимиты скорости не изменены: состояние не сохранено: %v", err))
-				shapeCmds, shapesOK = nil, false
+				// without a saved lease a setting changed now could later be taken for the owner's own
+				problems = append(problems, fmt.Sprintf("лимиты скорости и приоритеты не изменены: состояние не сохранено: %v", err))
+				ch.shapes, ch.qos = nil, nil
+				ok.shapes, ok.qos = false, false
 			}
 		}
-	} else if !maps.Equal(leases, s.st.Shapes) {
-		s.st.Shapes = leases // leases dropped without commands: the owner changed the limit
+	}
+	// leases dropped without commands (the owner changed the setting) need no write-ahead
+	if len(ch.shapes) == 0 && ok.shapes && !maps.Equal(ch.shapeLeases, s.st.Shapes) {
+		s.st.Shapes = ch.shapeLeases
 		s.dirty = true
 	}
-	all := append(append([]string(nil), cmds...), shapeCmds...)
-	profilesOK = true
+	if len(ch.qos) == 0 && ok.qos && !maps.Equal(ch.qosLeases, s.st.QoS) {
+		s.st.QoS = ch.qosLeases
+		s.dirty = true
+	}
+
+	parts := [][]string{ch.profiles, ch.shapes, ch.qos}
+	all := slices.Concat(parts...)
 	if len(all) > 0 {
 		res, err := s.r.Exec(ctx, append(all, "system configuration save"))
 		if err != nil {
 			problems = append(problems, err.Error())
-			profilesOK, shapesOK = false, false
+			ok = applied{}
 		} else {
 			saveErr := firstExecError(res[len(all):])
-			if err := firstExecError(res[:len(cmds)]); err != nil || saveErr != nil {
-				profilesOK = false
+			var partOK [3]bool
+			from := 0
+			for k, part := range parts {
+				partOK[k] = saveErr == nil && firstExecError(res[from:from+len(part)]) == nil
+				from += len(part)
 			}
-			if err := firstExecError(res[len(cmds):len(all)]); err != nil || saveErr != nil {
-				shapesOK = false
-			}
+			ok.profiles = ok.profiles && partOK[0]
+			ok.shapes = ok.shapes && partOK[1]
+			ok.qos = ok.qos && partOK[2]
 			for _, e := range []error{firstExecError(res[:len(all)]), saveErr} {
 				if e != nil {
 					problems = append(problems, e.Error())
 				}
 			}
-			if len(shapeCmds) > 0 && shapesOK {
-				s.st.Shapes = leases
+			if len(ch.shapes) > 0 && ok.shapes {
+				s.st.Shapes = ch.shapeLeases
+				s.dirty = true
+			}
+			if len(ch.qos) > 0 && ok.qos {
+				s.st.QoS = ch.qosLeases
 				s.dirty = true
 			}
 			if len(problems) == 0 {
@@ -641,34 +686,61 @@ func (s *Service) applyLocked(ctx context.Context, cmds, shapeCmds []string, lea
 		s.status.EnforceError = "изменение настроек роутера: " + strings.Join(problems, "; ")
 		s.log.Print(s.status.EnforceError)
 	}
-	return profilesOK, shapesOK
+	return ok
 }
 
-// pendingLeases are the leases to save before speed-limit commands: leases of hosts the commands touch are
-// marked pending (with the new Set when it changes); the rest are as PlanShapes left them.
-func pendingLeases(old, next map[string]store.ShapeLease, cmds []string) map[string]store.ShapeLease {
-	touched := map[string]bool{}
+// pendingLeases are the leases to save before commands for owned settings: leases of the touched keys are
+// marked pending (with the new value when it changes); the rest are as the plan left them.
+func pendingLeases[L store.ShapeLease | store.QoSLease](old, next map[string]L, touched map[string]bool) map[string]L {
+	out := maps.Clone(next)
+	if out == nil {
+		out = map[string]L{}
+	}
+	for key := range touched {
+		l, ok := next[key]
+		if !ok {
+			if l, ok = old[key]; !ok {
+				continue
+			}
+		}
+		out[key] = withPending(l)
+	}
+	return out
+}
+
+func withPending[L store.ShapeLease | store.QoSLease](l L) L {
+	switch v := any(l).(type) {
+	case store.ShapeLease:
+		v.Pending = true
+		return any(v).(L)
+	case store.QoSLease:
+		v.Pending = true
+		return any(v).(L)
+	}
+	return l
+}
+
+// touchedHosts are the MACs of "[no] ip traffic-shape host <mac> …" commands.
+func touchedHosts(cmds []string) map[string]bool {
+	out := map[string]bool{}
 	for _, c := range cmds {
 		f := strings.Fields(c)
 		for i := 0; i+1 < len(f); i++ {
 			if f[i] == "host" {
-				touched[f[i+1]] = true
+				out[f[i+1]] = true
 			}
 		}
 	}
-	out := map[string]store.ShapeLease{}
-	for mac, l := range next {
-		out[mac] = l
-	}
-	for mac := range touched {
-		l, ok := next[mac]
-		if !ok {
-			if l, ok = old[mac]; !ok {
-				continue
-			}
+	return out
+}
+
+// touchedQoS are the groupsets of "ntce qos category <groupset> priority <n>" commands.
+func touchedQoS(cmds []string) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range cmds {
+		if f := strings.Fields(c); len(f) > 3 && f[2] == "category" {
+			out[f[3]] = true
 		}
-		l.Pending = true
-		out[mac] = l
 	}
 	return out
 }
@@ -762,7 +834,7 @@ func (s *Service) SetPaused(p bool) {
 }
 
 // Uninstall removes every managed profile (also leftovers found on the router), puts back the hosts' own speed
-// limits where appquota set its own, and stops enforcing. The hosts' own profiles were never changed. Idempotent.
+// limits and the owner's IntelliQoS priorities where appquota set its own, and stops enforcing. The hosts' own profiles were never changed. Idempotent.
 func (s *Service) Uninstall(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
 	defer cancel()
@@ -777,16 +849,17 @@ func (s *Service) Uninstall(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("состояние роутера: %w", err)
 	}
-	cmds := enforce.Plan(rs.Filter, nil)
-	shapeCmds, leases := enforce.PlanShapes(rs.Shapes, nil, s.st.Shapes)
+	ch := changes{profiles: enforce.Plan(rs.Filter, nil)}
+	ch.shapes, ch.shapeLeases = enforce.PlanShapes(rs.Shapes, nil, s.st.Shapes)
+	ch.qos, ch.qosLeases = enforce.PlanQoS(rs.QoS, nil, s.st.QoS)
 	s.status.EnforceError = ""
-	if profilesOK, shapesOK := s.applyLocked(ctx, cmds, shapeCmds, leases); !profilesOK || !shapesOK {
-		return fmt.Errorf("удаление профилей и лимитов скорости: %s", s.status.EnforceError)
+	if ok := s.applyLocked(ctx, ch); !ok.profiles || !ok.shapes || !ok.qos {
+		return fmt.Errorf("удаление профилей, лимитов скорости и приоритетов: %s", s.status.EnforceError)
 	}
 	if err := s.saveLocked(); err != nil {
 		return fmt.Errorf("сохранение состояния: %w", err)
 	}
-	s.log.Printf("удаление: профили appquota удалены, лимиты скорости возвращены (%d команд)", len(cmds)+len(shapeCmds))
+	s.log.Printf("удаление: профили appquota удалены, лимиты скорости и приоритеты возвращены (%d команд)", len(ch.profiles)+len(ch.shapes)+len(ch.qos))
 	return nil
 }
 
@@ -811,6 +884,7 @@ type Status struct {
 	Pending      []string          `json:"pending_commands,omitempty"` // dry-run: what run mode would execute
 	Events       []Event           `json:"events,omitempty"`
 	Rules        []RuleStatus      `json:"rules"`
+	QoS          []QoSStatus       `json:"qos"` // IntelliQoS schedule entries
 	LAN          LANStatus         `json:"lan"`
 }
 
@@ -859,6 +933,13 @@ type RuleStatus struct {
 	Throttle *store.Throttle `json:"throttle_kbps,omitempty"`
 }
 
+// QoSStatus is an IntelliQoS schedule entry now: Active while in its windows (and not paused).
+type QoSStatus struct {
+	Category string `json:"category"`
+	Priority int    `json:"priority"`
+	Active   bool   `json:"active"`
+}
+
 // HostStatus is one device's share of a rule's usage today.
 type HostStatus struct {
 	MAC     string `json:"mac"`
@@ -902,6 +983,12 @@ func (s *Service) updateStatusLocked(now time.Time) {
 	}
 	sort.SliceStable(rules, func(i, j int) bool { return rules[i].Name < rules[j].Name })
 	s.status.Rules = rules
+	want := s.qosWantLocked(now)
+	s.status.QoS = make([]QoSStatus, 0, len(s.cfg.QoS))
+	for _, q := range s.cfg.QoS {
+		_, active := want[q.Category]
+		s.status.QoS = append(s.status.QoS, QoSStatus{Category: q.Category, Priority: q.Priority, Active: active})
+	}
 }
 
 // Status returns a copy of the current status.
@@ -914,5 +1001,6 @@ func (s *Service) Status() Status {
 	st.Warnings = append([]string(nil), s.status.Warnings...)
 	st.Pending = append([]string(nil), s.status.Pending...)
 	st.Events = append([]Event(nil), s.status.Events...)
+	st.QoS = append([]QoSStatus{}, s.status.QoS...)
 	return st
 }

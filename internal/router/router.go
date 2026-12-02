@@ -72,6 +72,7 @@ type State struct {
 	Present map[string]map[Target]bool // MAC -> targets (applications and their groups) seen on the host
 	Filter  FilterConfig               // NTCE filter profiles and assignments from running-config
 	Shapes  map[string]Shape           // MAC -> host speed limit from running-config
+	QoS     map[string]int             // IntelliQoS groupset -> configured priority (absent = default)
 }
 
 // Router is the only abstraction in the project: the real RCI client and a fake for tests.

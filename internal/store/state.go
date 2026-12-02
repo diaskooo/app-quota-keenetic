@@ -30,6 +30,15 @@ type State struct {
 	// Shapes are the device speed limits appquota has set (MAC -> lease). Unlike filter profiles a host has one
 	// speed limit, so ownership cannot be told from the router: it is recorded here before the command is sent.
 	Shapes map[string]ShapeLease `json:"shapes,omitempty"`
+	// QoS are the IntelliQoS groupset priorities appquota has set (groupset -> lease), recorded like Shapes.
+	QoS map[string]QoSLease `json:"qos,omitempty"`
+}
+
+// QoSLease is a groupset priority appquota set and the owner's priority to put back.
+type QoSLease struct {
+	Set     int  `json:"set"`
+	Orig    int  `json:"orig"`
+	Pending bool `json:"pending,omitempty"` // as in ShapeLease
 }
 
 // ShapeLease is a speed limit appquota set on a host and what to put back when it is lifted.
@@ -70,7 +79,7 @@ func (i Interval) Contains(m usage.Minute) bool { return m >= i.From && (i.To ==
 // NewState returns an empty state.
 func NewState() *State {
 	return &State{Version: 1, Ledger: usage.NewLedger(), Seen: map[string]map[string]int64{},
-		Overrides: map[string]Overrides{}, Blocks: map[string][]Interval{}, Shapes: map[string]ShapeLease{}}
+		Overrides: map[string]Overrides{}, Blocks: map[string][]Interval{}, Shapes: map[string]ShapeLease{}, QoS: map[string]QoSLease{}}
 }
 
 // LoadState reads the state; a missing file yields a fresh state. A corrupt file is an error:
@@ -101,6 +110,9 @@ func LoadState(path string) (*State, error) {
 	}
 	if st.Shapes == nil {
 		st.Shapes = map[string]ShapeLease{}
+	}
+	if st.QoS == nil {
+		st.QoS = map[string]QoSLease{}
 	}
 	return st, nil
 }

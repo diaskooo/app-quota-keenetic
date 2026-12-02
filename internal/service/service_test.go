@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ type simRouter struct {
 	queries  [][]router.Query
 	filter   router.FilterConfig
 	shapes   map[string]router.Shape // host speed limits
+	qos      map[string]int          // IntelliQoS priorities configured (absent = default)
 	execs    [][]string
 	saves    int
 	failExec map[string]bool
@@ -90,7 +92,7 @@ func (r *simRouter) uptime() float64 { return r.now.Sub(r.boot).Seconds() }
 func (r *simRouter) State(ctx context.Context) (router.State, error) {
 	st := router.State{Uptime: r.uptime(), Synced: r.synced, Zone: zone,
 		NTCE: router.NTCEHealth{ServiceEnabled: !r.ntceOff, DatabaseHosts: 2}, Present: map[string]map[router.Target]bool{},
-		Filter: r.filter.Clone(), Shapes: router.CloneShapes(r.shapes)}
+		Filter: r.filter.Clone(), Shapes: router.CloneShapes(r.shapes), QoS: maps.Clone(r.qos)}
 	for mac, w := range r.watching {
 		if w(*r.now) {
 			st.Present[mac] = map[router.Target]bool{youtube: true}
@@ -111,6 +113,11 @@ func (r *simRouter) Exec(ctx context.Context, cmds []string) ([]router.ExecResul
 			r.saves++
 		case c == "service ntce":
 			r.ntceOff = false
+		case router.IsQoSCommand(c):
+			if r.qos == nil {
+				r.qos = map[string]int{}
+			}
+			out[i].Err = router.ApplyQoSCommand(r.qos, c)
 		case router.IsShapeCommand(c):
 			if r.shapes == nil {
 				r.shapes = map[string]router.Shape{}
