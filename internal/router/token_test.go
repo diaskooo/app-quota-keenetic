@@ -201,6 +201,13 @@ func (tr *tokenRouter) answer(cmd map[string]any) any {
 		return map[string]any{"parse": msg("error", "no such command")}
 	}
 	if s, ok := cmd["show"].(map[string]any); ok {
+		if _, ok := s["rc"]; ok {
+			tr.mu.Lock()
+			tags := append([]string(nil), tr.tags...)
+			tr.mu.Unlock()
+			return map[string]any{"show": map[string]any{"rc": map[string]any{"user": map[string]any{
+				"admin": map[string]any{"tag": tags}}}}}
+		}
 		if _, ok := s["running-config"]; ok {
 			lines := []string{"user admin"}
 			tr.mu.Lock()

@@ -484,7 +484,8 @@ const webAccessTag = router.WebAccessTag
 // the user has access to the router's web interface (ErrNoWebAccess). The service does not keep passwords;
 // web sessions are issued by the HTTP layer.
 func (s *Service) Login(ctx context.Context, login, password string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// the password exchange and the user's tags are several requests to a router that may answer slowly
+	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
 	defer cancel()
 	err := s.r.Authenticate(ctx, login, password)
 	switch {

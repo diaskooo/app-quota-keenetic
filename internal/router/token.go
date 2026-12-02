@@ -579,18 +579,17 @@ func issueViaSession(ctx context.Context, cl *http.Client, authEndpoint, login s
 		return Token{}, err
 	}
 	c := &RCI{}
-	ans, err := c.direct(ctx, cl, endpoint, "", []any{show(nil, "running-config")})
+	run := func(ctx context.Context, cmds []any) ([]json.RawMessage, error) {
+		return c.direct(ctx, cl, endpoint, "", cmds)
+	}
+	tags, err := queryUserTags(ctx, run, login)
 	if err != nil {
 		return Token{}, fmt.Errorf("права пользователя: %w", err)
 	}
-	lines, err := parseRunningConfig(ans[0])
-	if err != nil {
-		return Token{}, fmt.Errorf("права пользователя: %w", err)
-	}
-	if !slices.Contains(userTags(lines, login), WebAccessTag) {
+	if !slices.Contains(tags, WebAccessTag) {
 		return Token{}, errNoWebAccess
 	}
-	ans, err = c.direct(ctx, cl, endpoint, "", []any{map[string]any{"parse": "authentication token generate " + TokenLabel}})
+	ans, err := c.direct(ctx, cl, endpoint, "", []any{map[string]any{"parse": "authentication token generate " + TokenLabel}})
 	if err != nil {
 		return Token{}, err
 	}

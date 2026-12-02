@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -393,6 +394,56 @@ func jsonNum(v any) string {
 		return n.String()
 	}
 	return ""
+}
+
+// TestRCIUserTags: the tags come from "show rc user"; firmware that does not know it is asked for running-config.
+func TestRCIUserTags(t *testing.T) {
+	const rcUsers = `{"show":{"rc":{"user":{"admin":{"tag":["cli","http","opt"]},"kid":{"tag":"vpn"},"guest":{}}}}}`
+	const rcError = `{"show":{"rc":{"status":[{"status":"error","code":"1179781","ident":"Core::Configurator","message":"not found: \"show/rc/user\""}]}}}`
+	const running = `{"show":{"running-config":{"message":["user admin","    tag cli","    tag http","!"]}}}`
+	tests := []struct {
+		name, rc, login string
+		want            []string
+		wantCmds        []string
+	}{
+		{"rc user", rcUsers, "admin", []string{"cli", "http", "opt"}, []string{"show.rc.user"}},
+		{"single tag as a string", rcUsers, "kid", []string{"vpn"}, []string{"show.rc.user"}},
+		{"user without tags", rcUsers, "guest", []string{}, []string{"show.rc.user"}},
+		{"unknown user", rcUsers, "nobody", nil, []string{"show.rc.user"}},
+		{"no show rc: running-config", rcError, "admin", []string{"cli", "http"}, []string{"show.rc.user", "show.running-config"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var cmds []string
+			srv := fixtureServer(t, func(cmd map[string]any) json.RawMessage {
+				p, _ := path(cmd)
+				mu.Lock()
+				cmds = append(cmds, p)
+				mu.Unlock()
+				switch p {
+				case "show.rc.user":
+					return json.RawMessage(tt.rc)
+				case "show.running-config":
+					return json.RawMessage(running)
+				}
+				t.Errorf("unexpected command %s", p)
+				return json.RawMessage(`{}`)
+			})
+			got, err := NewRCI(srv.URL).UserTags(context.Background(), tt.login)
+			if err != nil {
+				t.Fatalf("UserTags: %v", err)
+			}
+			if !slices.Equal(got, tt.want) || (got == nil) != (tt.want == nil) {
+				t.Errorf("UserTags(%q) = %#v, want %#v", tt.login, got, tt.want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(cmds, tt.wantCmds) {
+				t.Errorf("commands = %q, want %q", cmds, tt.wantCmds)
+			}
+		})
+	}
 }
 
 func TestUserTags(t *testing.T) {

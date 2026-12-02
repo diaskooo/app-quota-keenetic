@@ -100,6 +100,12 @@
   consider switching to access tokens`. Доступ к RCI на `127.0.0.1:79` без авторизации, на котором стоит appquota, в будущих
   прошивках уберут — понадобится авторизация RCI (токен доступа). Research, проверки T1–T9 и реализация — `docs/research-rci-tokens.md`: appquota с этой версии ходит в RCI с токеном
   (`X-NDMA-TKN`), выпущенным через `/bin/ndmc`.
+- ❗ Права пользователя при входе — `show rc user` (≈340 байт, < 1 с): `{"show":{"rc":{"user":{"admin":{"tag":["cli","http",…]}}}}}`,
+  без хешей паролей; аргумент `name` роутер игнорирует (отдаёт всех). Прежде appquota читал весь `show running-config` (≈24 КБ):
+  при нехватке памяти (свободно ~6 МБ, `ndm` частично в свопе) первый запрос после простоя строится 5–10+ с — вход падал по
+  таймауту 10 с (`права пользователя на роутере: … context deadline exceeded`), опрос — по таймауту клиента RCI 10 с.
+  Неизвестное поддерево `show rc` → `{"show":{"rc":{"status":[{"status":"error",…"not found…"}]}}}` (запасной путь — running-config).
+  Таймауты: один запрос RCI — 25 с, вход целиком — 30 с.
 - Прокси `appquota`: `auth` выключается RCI-запросом `{"ip":{"http":{"proxy":{"name":"appquota","auth":{"no":true}}}}}`
   (ответ `"appquota": disabled authentication`), затем `system configuration save`.
 
