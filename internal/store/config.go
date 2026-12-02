@@ -59,11 +59,17 @@ type Target struct {
 // RouterTarget returns the router-level identity of the target.
 func (t Target) RouterTarget() router.Target { return router.Target{Kind: t.Kind, ID: t.ID} }
 
-// Limits are minutes per day.
+// Limits are a daily amount on weekdays and on weekends: minutes (limit_min) or megabytes (limit_mb).
 type Limits struct {
 	Weekday int `json:"weekday"`
 	Weekend int `json:"weekend"`
 }
+
+// MiB is one megabyte of limit_mb (the UI shows sizes in binary units).
+const MiB = 1 << 20
+
+// MaxLimitMB caps limit_mb at 1 TiB per day.
+const MaxLimitMB = 1 << 20
 
 // Window is an allowed time range on the listed days. A window whose To is not after From
 // crosses midnight and belongs to the day it starts on.
@@ -73,7 +79,8 @@ type Window struct {
 	To   string   `json:"to"`   // HH:MM, "24:00" allowed
 }
 
-// Rule is a daily quota for a set of targets applied to a group.
+// Rule is a daily quota for a set of targets applied to a group: active minutes (LimitMin), traffic (LimitMB)
+// or both — the targets are blocked once either is used up — and allowed time windows.
 type Rule struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -81,8 +88,9 @@ type Rule struct {
 	Group          string   `json:"group"`
 	Targets        []Target `json:"targets"`
 	ThresholdBytes int64    `json:"threshold_bytes,omitempty"` // 0 = config default
-	LimitMin       Limits   `json:"limit_min"`
-	Windows        []Window `json:"windows,omitempty"` // empty = allowed all day
+	LimitMin       *Limits  `json:"limit_min,omitempty"`       // nil = no time limit
+	LimitMB        *Limits  `json:"limit_mb,omitempty"`        // nil = no traffic limit
+	Windows        []Window `json:"windows,omitempty"`         // empty = allowed all day
 }
 
 // Threshold returns the effective "active minute" threshold of a rule.
@@ -244,14 +252,24 @@ func (c *Config) Validate() error {
 		if r.ThresholdBytes != 0 && r.ThresholdBytes < 1024 {
 			add("%s: threshold_bytes минимум 1024, получено %d", where, r.ThresholdBytes)
 		}
-		for _, v := range []struct {
-			name string
-			min  int
-		}{{"weekday", r.LimitMin.Weekday}, {"weekend", r.LimitMin.Weekend}} {
-			if v.min < 0 || v.min > 1440 {
-				add("%s: limit_min.%s должно быть от 0 до 1440, получено %d", where, v.name, v.min)
+		if r.LimitMin == nil && r.LimitMB == nil && len(r.Windows) == 0 {
+			add("%s: правило ничего не ограничивает — задайте лимит времени, лимит трафика или интервалы", where)
+		}
+		checkLimits := func(field string, l *Limits, maxV int) {
+			if l == nil {
+				return
+			}
+			for _, v := range []struct {
+				name string
+				val  int
+			}{{"weekday", l.Weekday}, {"weekend", l.Weekend}} {
+				if v.val < 0 || v.val > maxV {
+					add("%s: %s.%s должно быть от 0 до %d, получено %d", where, field, v.name, maxV, v.val)
+				}
 			}
 		}
+		checkLimits("limit_min", r.LimitMin, 1440)
+		checkLimits("limit_mb", r.LimitMB, MaxLimitMB)
 		for wi, w := range r.Windows {
 			ww := fmt.Sprintf("%s windows[%d]", where, wi)
 			if len(w.Days) == 0 {

@@ -428,7 +428,7 @@ func (s *Service) History(days int) (History, error) {
 	date, start, end := usage.Day(s.now(), s.zone)
 	today := store.DayRecord{Date: date, Rules: map[string]store.RuleDay{}}
 	for _, r := range s.cfg.Rules {
-		today.Rules[r.ID] = store.RuleDay{Minutes: s.st.Ledger.Used(r.ID, start, end), Hosts: s.st.Ledger.UsedByHost(r.ID, start, end)}
+		today.Rules[r.ID] = s.ruleDayLocked(r.ID, start, end)
 	}
 	if h == nil {
 		h = []store.DayRecord{}

@@ -183,7 +183,7 @@ func testConfig(t *testing.T, hosts ...string) *store.Config {
 		Groups:  []store.Group{{ID: "kids", Name: "Дети", Hosts: hosts}},
 		Rules: []store.Rule{{ID: "youtube", Name: "YouTube", Enabled: true, Group: "kids",
 			Targets:  []store.Target{{Kind: router.KindApplication, ID: 28, Short: "youtube"}},
-			LimitMin: store.Limits{Weekday: 120, Weekend: 180}}},
+			LimitMin: &store.Limits{Weekday: 120, Weekend: 180}}},
 	}
 	c.ApplyDefaults()
 	if err := c.Validate(); err != nil {

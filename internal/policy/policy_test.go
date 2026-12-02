@@ -16,7 +16,7 @@ var allDays = []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
 
 func rule(windows ...store.Window) store.Rule {
 	return store.Rule{ID: "yt", Name: "YouTube", Enabled: true, Group: "kids",
-		LimitMin: store.Limits{Weekday: 120, Weekend: 180}, Windows: windows}
+		LimitMin: &store.Limits{Weekday: 120, Weekend: 180}, Windows: windows}
 }
 
 func TestInWindows(t *testing.T) {
@@ -83,12 +83,68 @@ func TestEvaluate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			d := Evaluate(tt.r, tt.used, tt.ov, tt.now, tt.paused)
+			d := Evaluate(tt.r, Usage{Minutes: tt.used}, tt.ov, tt.now, tt.paused)
 			if d.Blocked != tt.wantBlock || d.Reason != tt.wantReason || d.Limit != tt.wantLimit {
 				t.Errorf("got blocked=%v reason=%q limit=%d; want %v %q %d", d.Blocked, d.Reason, d.Limit, tt.wantBlock, tt.wantReason, tt.wantLimit)
 			}
 			if d.Remaining != max(0, d.Limit-tt.used) {
 				t.Errorf("remaining = %d", d.Remaining)
+			}
+		})
+	}
+}
+
+func TestEvaluateTrafficLimit(t *testing.T) {
+	const mb = store.MiB
+	traffic := func(weekday, weekend int, withTime bool, windows ...store.Window) store.Rule {
+		r := rule(windows...)
+		r.LimitMB = &store.Limits{Weekday: weekday, Weekend: weekend}
+		if !withTime {
+			r.LimitMin = nil
+		}
+		return r
+	}
+	onlyWindows := func(windows ...store.Window) store.Rule {
+		r := rule(windows...)
+		r.LimitMin = nil
+		return r
+	}
+	win := store.Window{Days: allDays, From: "07:00", To: "22:00"}
+	tests := []struct {
+		name       string
+		r          store.Rule
+		u          Usage
+		ov         Overrides
+		now        time.Time
+		wantBlock  bool
+		wantReason Reason
+		wantLimit  int64
+	}{
+		{"under traffic limit", traffic(1024, 2048, false), Usage{Minutes: 900, Bytes: 500 * mb}, Overrides{}, at(1, 12, 0), false, ReasonNone, 1024 * mb},
+		{"traffic used up", traffic(1024, 2048, false), Usage{Bytes: 1024 * mb}, Overrides{}, at(1, 12, 0), true, ReasonTraffic, 1024 * mb},
+		{"weekend traffic limit", traffic(1024, 2048, false), Usage{Bytes: 1500 * mb}, Overrides{}, at(5, 12, 0), false, ReasonNone, 2048 * mb},
+		{"traffic bonus", traffic(1024, 2048, false), Usage{Bytes: 1100 * mb}, Overrides{BonusMB: 500}, at(1, 12, 0), false, ReasonNone, 1524 * mb},
+		{"time used up first", traffic(1024, 2048, true), Usage{Minutes: 120, Bytes: 2000 * mb}, Overrides{}, at(1, 12, 0), true, ReasonLimit, 1024 * mb},
+		{"time left, traffic used up", traffic(1024, 2048, true), Usage{Minutes: 10, Bytes: 2000 * mb}, Overrides{}, at(1, 12, 0), true, ReasonTraffic, 1024 * mb},
+		{"traffic wins over window", traffic(1024, 2048, false, win), Usage{Bytes: 2000 * mb}, Overrides{}, at(1, 23, 0), true, ReasonTraffic, 1024 * mb},
+		{"only windows, no limits", onlyWindows(win), Usage{Minutes: 1000}, Overrides{}, at(1, 12, 0), false, ReasonNone, 0},
+		{"only windows, outside", onlyWindows(win), Usage{}, Overrides{}, at(1, 23, 0), true, ReasonWindow, 0},
+		{"unblock today lifts traffic limit", traffic(1024, 2048, false), Usage{Bytes: 5000 * mb}, Overrides{UnblockToday: true}, at(1, 12, 0), false, ReasonNone, 1024 * mb},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Evaluate(tt.r, tt.u, tt.ov, tt.now, false)
+			if d.Blocked != tt.wantBlock || d.Reason != tt.wantReason || d.LimitBytes != tt.wantLimit {
+				t.Errorf("got blocked=%v reason=%q limit=%d; want %v %q %d", d.Blocked, d.Reason, d.LimitBytes, tt.wantBlock, tt.wantReason, tt.wantLimit)
+			}
+			if d.HasTrafficLimit != (tt.r.LimitMB != nil) || d.HasTimeLimit != (tt.r.LimitMin != nil) {
+				t.Errorf("has limits: time %v traffic %v", d.HasTimeLimit, d.HasTrafficLimit)
+			}
+			if d.HasTrafficLimit && d.RemainingBytes != max(0, d.LimitBytes-tt.u.Bytes) {
+				t.Errorf("remaining bytes = %d", d.RemainingBytes)
+			}
+			if d.UsedBytes != tt.u.Bytes || d.Used != tt.u.Minutes {
+				t.Errorf("used = %d min, %d bytes", d.Used, d.UsedBytes)
 			}
 		})
 	}

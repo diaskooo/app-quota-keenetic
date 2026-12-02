@@ -234,3 +234,76 @@ func TestPruneAndJSONRoundTrip(t *testing.T) {
 		t.Errorf("round trip mismatch: %s", raw)
 	}
 }
+
+func TestIngestCountsTrafficOfEveryClosedBucket(t *testing.T) {
+	l := NewLedger()
+	// bytes count even below the activity threshold; the open bucket (600) waits; a second host adds up
+	l.Ingest(in(mac1, 630, series(mac1, yt, 600, 9_000, 4_000_000, 100_000), series(mac1, ytKids, 600, 0, 1_000)))
+	l.Ingest(in(mac2, 630, series(mac2, yt, 600, 0, 50_000)))
+	day := minuteAt(0) - minuteAt(0)%SlotMinutes
+	if got := l.UsedBytes("youtube", day, day+1440); got != 4_151_000 {
+		t.Errorf("rule bytes = %d, want 4151000", got)
+	}
+	if got := l.UsedBytesByHost("youtube", day, day+1440); got[mac1] != 4_101_000 || got[mac2] != 50_000 {
+		t.Errorf("host bytes = %v", got)
+	}
+	// idempotent: the same buckets again add nothing
+	l.Ingest(in(mac1, 630, series(mac1, yt, 600, 9_000, 4_000_000, 100_000)))
+	if got := l.UsedBytes("youtube", day, day+1440); got != 4_151_000 {
+		t.Errorf("after re-ingest = %d, want unchanged", got)
+	}
+}
+
+func TestIngestSkipsTrafficWhileBlocked(t *testing.T) {
+	l := NewLedger()
+	blockedAt := minuteAt(540)
+	input := in(mac1, 630, series(mac1, yt, 600, 0, 1_000_000, 2_000_000))
+	input.Blocked = func(m Minute) bool { return m == blockedAt }
+	l.Ingest(input)
+	day := minuteAt(0) - minuteAt(0)%SlotMinutes
+	if got := l.UsedBytes("youtube", day, day+1440); got != 2_000_000 {
+		t.Errorf("bytes = %d, want 2000000 (the blocked minute's 1000000 are retries, not usage)", got)
+	}
+}
+
+func TestUnblockedShareOfCoarseBucket(t *testing.T) {
+	blocked := func(m Minute) bool { return m >= 100 && m < 102 } // 2 of the 3 minutes ending at 102
+	if got := unblockedShare(3_000, 102, 3, blocked); got != 1_000 {
+		t.Errorf("share = %d, want 1000", got)
+	}
+	if got := unblockedShare(3_000, 102, 3, nil); got != 3_000 {
+		t.Errorf("no blocks: %d", got)
+	}
+}
+
+func TestByteLogSlotsAndPrune(t *testing.T) {
+	l := NewLedger()
+	l.addBytes("r", mac1, 1000, 5)  // slot 990
+	l.addBytes("r", mac1, 1004, 7)  // slot 990
+	l.addBytes("r", mac1, 1005, 11) // slot 1005
+	if got := l.RuleBytes["r"]; len(got) != 2 || got[990] != 12 || got[1005] != 11 {
+		t.Fatalf("slots = %v", got)
+	}
+	if got := l.UsedBytes("r", 1005, 2000); got != 11 {
+		t.Errorf("from the slot boundary: %d, want 11", got)
+	}
+	l.Prune(1005)
+	if got := l.UsedBytes("r", 0, 2000); got != 11 {
+		t.Errorf("after prune: %d, want 11", got)
+	}
+	if got := l.UsedBytesByHost("r", 0, 2000); got[mac1] != 11 {
+		t.Errorf("host after prune: %v", got)
+	}
+	// round trip through JSON (the state file)
+	raw, err := json.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := &Ledger{}
+	if err := json.Unmarshal(raw, back); err != nil {
+		t.Fatal(err)
+	}
+	if got := back.UsedBytes("r", 0, 2000); got != 11 {
+		t.Errorf("after JSON: %d", got)
+	}
+}

@@ -32,6 +32,7 @@ type State struct {
 type Overrides struct {
 	Date         string `json:"date"`
 	BonusMin     int    `json:"bonus_min"`
+	BonusMB      int    `json:"bonus_mb,omitempty"`
 	BlockNow     bool   `json:"block_now"`
 	UnblockToday bool   `json:"unblock_today"`
 }
@@ -103,10 +104,12 @@ type DayRecord struct {
 	Rules map[string]RuleDay `json:"rules"`
 }
 
-// RuleDay is a rule's usage on one day.
+// RuleDay is a rule's usage on one day: active minutes and traffic of the rule's targets, in total and per device.
 type RuleDay struct {
-	Minutes int            `json:"minutes"`
-	Hosts   map[string]int `json:"hosts,omitempty"`
+	Minutes   int              `json:"minutes"`
+	Hosts     map[string]int   `json:"hosts,omitempty"`
+	Bytes     int64            `json:"bytes,omitempty"`
+	HostBytes map[string]int64 `json:"host_bytes,omitempty"`
 }
 
 // LoadHistory reads history.json (missing file = empty history), oldest first.

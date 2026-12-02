@@ -98,20 +98,23 @@ func newDemo() *demo {
 		Rules: []store.Rule{
 			{ID: "youtube", Name: "YouTube", Enabled: true, Group: "kids",
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 28, Short: "youtube"}, {Kind: router.KindApplication, ID: 2087, Short: "youtube-kids"}},
-				LimitMin: store.Limits{Weekday: 120, Weekend: 180},
+				LimitMin: &store.Limits{Weekday: 120, Weekend: 180},
 				Windows:  []store.Window{{Days: []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}, From: "07:00", To: "22:00"}}},
 			{ID: "games", Name: "Игры", Enabled: true, Group: "kids",
 				Targets:  []store.Target{{Kind: router.KindGroup, ID: 2050, Short: "gaming"}},
-				LimitMin: store.Limits{Weekday: 60, Weekend: 180},
+				LimitMin: &store.Limits{Weekday: 60, Weekend: 180},
 				Windows: []store.Window{
 					{Days: []string{"mon", "tue", "wed", "thu", "fri"}, From: "15:00", To: "21:00"},
 					{Days: []string{"sat", "sun"}, From: "09:00", To: "00:30"}}},
 			{ID: "tiktok", Name: "TikTok", Enabled: true, Group: "kids",
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 1501, Short: "tiktok"}},
-				LimitMin: store.Limits{Weekday: 30, Weekend: 60}},
+				LimitMin: &store.Limits{Weekday: 30, Weekend: 60}},
+			{ID: "downloads", Name: "Загрузки", Enabled: true, Group: "kids",
+				Targets: []store.Target{{Kind: router.KindApplication, ID: 512, Short: "steam", Group: 2050}},
+				LimitMB: &store.Limits{Weekday: 2048, Weekend: 5120}},
 			{ID: "tv", Name: "Netflix", Enabled: false, Group: "living",
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 89, Short: "netflix"}},
-				LimitMin: store.Limits{Weekday: 90, Weekend: 180}},
+				LimitMin: &store.Limits{Weekday: 90, Weekend: 180}},
 		},
 	}
 	now := time.Now()
@@ -129,12 +132,20 @@ func newDemo() *demo {
 	return d
 }
 
-// usedToday is the made-up usage of each rule today, split per device.
+// usedToday and bytesToday are the made-up usage of each rule today, split per device.
 var usedToday = map[string]map[string]int{
-	"youtube": {tablet: 71, phone: 24},
-	"games":   {tablet: 60},
-	"tiktok":  {phone: 12},
-	"tv":      {tv: 0},
+	"youtube":   {tablet: 71, phone: 24},
+	"games":     {tablet: 60},
+	"tiktok":    {phone: 12},
+	"downloads": {tablet: 34},
+	"tv":        {tv: 0},
+}
+
+var bytesToday = map[string]map[string]int64{
+	"youtube":   {tablet: 1_250_000_000, phone: 410_000_000},
+	"games":     {tablet: 180_000_000},
+	"tiktok":    {phone: 230_000_000},
+	"downloads": {tablet: 1_610_000_000},
 }
 
 func (d *demo) refresh(now time.Time) {
@@ -142,38 +153,30 @@ func (d *demo) refresh(now time.Time) {
 	d.status.Polls = int(now.Sub(d.start) / (5 * time.Minute))
 	d.status.Today = now.Format("2006-01-02")
 	d.status.Rules = nil
-	weekend := now.Weekday() == time.Saturday || now.Weekday() == time.Sunday
+	// evaluated at noon: the demo shows quotas, not the time of day it is opened at
+	noon := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
 	for _, r := range d.cfg.Rules {
-		limit := r.LimitMin.Weekday
-		if weekend {
-			limit = r.LimitMin.Weekend
-		}
 		ov := d.ov[r.ID]
 		ov.Date = d.status.Today
-		limit += ov.BonusMin
-		used := 0
+		var u policy.Usage
 		var hosts []service.HostStatus
 		for _, g := range d.cfg.Groups {
 			if g.ID != r.Group {
 				continue
 			}
 			for _, mac := range g.Hosts {
-				m := usedToday[r.ID][mac]
-				used += m
-				hosts = append(hosts, service.HostStatus{MAC: mac, Minutes: m})
+				m, b := usedToday[r.ID][mac], bytesToday[r.ID][mac]
+				u.Minutes += m
+				u.Bytes += b
+				hosts = append(hosts, service.HostStatus{MAC: mac, Minutes: m, Bytes: b})
 			}
 		}
-		rs := service.RuleStatus{ID: r.ID, Name: r.Name, Group: r.Group, Enabled: r.Enabled, Limit: limit, Used: used,
-			Remaining: max(limit-used, 0), InWindow: true, Overrides: ov, Hosts: hosts}
-		switch {
-		case ov.BlockNow:
-			rs.Blocked, rs.Reason = true, policy.ReasonManual
-		case ov.UnblockToday:
-		case used >= limit:
-			rs.Blocked, rs.Reason = true, policy.ReasonLimit
-		}
-		rs.Blocked = rs.Blocked && r.Enabled && !d.status.Paused
-		d.status.Rules = append(d.status.Rules, rs)
+		dec := policy.Evaluate(r, u, ov, noon, d.status.Paused)
+		d.status.Rules = append(d.status.Rules, service.RuleStatus{ID: r.ID, Name: r.Name, Group: r.Group, Enabled: r.Enabled,
+			Limit: dec.Limit, Used: dec.Used, Remaining: dec.Remaining,
+			HasTimeLimit: dec.HasTimeLimit, HasTrafficLimit: dec.HasTrafficLimit,
+			LimitBytes: dec.LimitBytes, UsedBytes: dec.UsedBytes, RemainingBytes: dec.RemainingBytes,
+			Blocked: dec.Blocked, Reason: dec.Reason, InWindow: dec.InWindow, Overrides: ov, Hosts: hosts})
 	}
 	sort.SliceStable(d.status.Rules, func(i, j int) bool { return d.status.Rules[i].Name < d.status.Rules[j].Name })
 }
@@ -194,6 +197,10 @@ func (d *demo) override(rule string, f func(*store.Overrides)) error {
 	f(&o)
 	d.ov[rule] = o
 	return nil
+}
+
+func (d *demo) BonusMB(rule string, mb int) error {
+	return d.override(rule, func(o *store.Overrides) { o.BonusMB = max(0, o.BonusMB+mb) })
 }
 
 func (d *demo) Bonus(rule string, minutes int) error {
@@ -342,8 +349,16 @@ func (d *demo) History(days int) (service.History, error) {
 			m := int(float64(l) * (0.45 + 0.6*wave(k, i)))
 			m = min(m, l)
 			t := int(float64(m) * (0.5 + 0.4*wave(k+9, i)))
-			rec.Rules[r] = store.RuleDay{Minutes: m, Hosts: map[string]int{tablet: t, phone: m - t}}
+			const perMin = 14_000_000
+			rec.Rules[r] = store.RuleDay{Minutes: m, Hosts: map[string]int{tablet: t, phone: m - t}, Bytes: int64(m) * perMin,
+				HostBytes: map[string]int64{tablet: int64(t) * perMin, phone: int64(m-t) * perMin}}
 		}
+		limitMB := int64(2048)
+		if weekend {
+			limitMB = 5120
+		}
+		b := min(int64(float64(limitMB*store.MiB)*(0.3+0.8*wave(7, i))), limitMB*store.MiB)
+		rec.Rules["downloads"] = store.RuleDay{Minutes: int(b / 40_000_000), Bytes: b, HostBytes: map[string]int64{tablet: b}}
 		h.Days = append(h.Days, rec)
 	}
 	h.Today = store.DayRecord{Date: now.Format("2006-01-02"), Rules: map[string]store.RuleDay{}}
@@ -352,7 +367,11 @@ func (d *demo) History(days int) (service.History, error) {
 		for _, m := range by {
 			sum += m
 		}
-		h.Today.Rules[r] = store.RuleDay{Minutes: sum, Hosts: by}
+		var bytes int64
+		for _, b := range bytesToday[r] {
+			bytes += b
+		}
+		h.Today.Rules[r] = store.RuleDay{Minutes: sum, Hosts: by, Bytes: bytes, HostBytes: bytesToday[r]}
 	}
 	return h, nil
 }

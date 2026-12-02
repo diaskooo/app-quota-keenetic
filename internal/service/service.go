@@ -28,6 +28,8 @@ const (
 	// RetryEvery is the poll delay while the router is unreachable or its clock is not synced yet
 	// (right after a boot: RCI comes up later than Entware, NTP later still).
 	RetryEvery = 15 * time.Second
+	// FastPoll is the poll interval while a traffic limit is about to run out (rrd minute buckets).
+	FastPoll = time.Minute
 )
 
 // Modes.
@@ -63,6 +65,10 @@ type Service struct {
 
 	wake chan struct{}
 	cat  catalogCache
+
+	// traffic of rules with a traffic limit at the previous cycle, for the rate estimate of adaptive polling
+	trafficPrev map[string]trafficSample
+	fastPoll    bool // a traffic limit may run out before the next regular poll
 
 	bindLAN  func(addr string) error
 	lanAddrs func() ([]LANAddr, error)
@@ -157,7 +163,11 @@ func (s *Service) runCycle(ctx context.Context) time.Duration {
 	interval := s.pollInterval() // the config can change through the API
 	s.mu.Lock()
 	synced := s.status.ClockSynced
+	fast := s.fastPoll
 	s.mu.Unlock()
+	if fast && FastPoll < interval {
+		interval = FastPoll
+	}
 	if (err != nil || !synced) && s.retry < interval {
 		return s.retry
 	}
@@ -241,6 +251,7 @@ func (s *Service) Cycle(ctx context.Context) error {
 	s.dirty = true
 
 	dayChanged := s.rolloverLocked(now)
+	s.updateFastPollLocked(now)
 	s.enforceLocked(ctx, now, rs)
 	s.updateStatusLocked(now)
 	if dayChanged || now.Sub(s.lastSave) >= SnapshotEvery {
@@ -401,10 +412,7 @@ func (s *Service) rolloverLocked(now time.Time) bool {
 	prevDate, ps, pe := usage.Day(prev, s.zone)
 	rec := store.DayRecord{Date: prevDate, Rules: map[string]store.RuleDay{}}
 	for _, r := range s.cfg.Rules {
-		rec.Rules[r.ID] = store.RuleDay{
-			Minutes: s.st.Ledger.Used(r.ID, ps, pe),
-			Hosts:   s.st.Ledger.UsedByHost(r.ID, ps, pe),
-		}
+		rec.Rules[r.ID] = s.ruleDayLocked(r.ID, ps, pe)
 	}
 	if err := store.AppendHistory(s.paths.History, rec, HistoryDays); err != nil {
 		s.log.Printf("история за %s не записана: %v", prevDate, err)
@@ -440,10 +448,58 @@ func (s *Service) decisionsLocked(now time.Time) map[string]policy.Decision {
 	out := map[string]policy.Decision{}
 	for _, r := range s.cfg.Rules {
 		ov := s.st.Overrides[r.ID].For(date)
-		used := s.st.Ledger.Used(r.ID, start, end)
+		used := policy.Usage{Minutes: s.st.Ledger.Used(r.ID, start, end), Bytes: s.st.Ledger.UsedBytes(r.ID, start, end)}
 		out[r.ID] = policy.Evaluate(r, used, ov, now.In(s.zone), s.st.Paused || !s.cfg.Enabled || s.st.Uninstalled)
 	}
 	return out
+}
+
+// ruleDayLocked is a rule's usage in [from, to) as kept in history.
+func (s *Service) ruleDayLocked(rule string, from, to usage.Minute) store.RuleDay {
+	d := store.RuleDay{
+		Minutes: s.st.Ledger.Used(rule, from, to),
+		Hosts:   s.st.Ledger.UsedByHost(rule, from, to),
+		Bytes:   s.st.Ledger.UsedBytes(rule, from, to),
+	}
+	if hb := s.st.Ledger.UsedBytesByHost(rule, from, to); len(hb) > 0 {
+		d.HostBytes = hb
+	}
+	return d
+}
+
+type trafficSample struct {
+	at    time.Time
+	bytes int64
+}
+
+// updateFastPollLocked estimates, per rule with a traffic limit, how fast its traffic grows and switches to
+// FastPoll while the rest of the limit could be used up before the next regular poll (plus the ~1 min the
+// router needs to close an rrd bucket): a fast download would otherwise overshoot the limit by gigabytes.
+func (s *Service) updateFastPollLocked(now time.Time) {
+	interval := time.Duration(s.cfg.PollIntervalSec) * time.Second
+	prev := s.trafficPrev
+	s.trafficPrev = map[string]trafficSample{}
+	s.fastPoll = false
+	for id, d := range s.decisionsLocked(now) {
+		if !d.HasTrafficLimit {
+			continue
+		}
+		s.trafficPrev[id] = trafficSample{at: now, bytes: d.UsedBytes}
+		p, ok := prev[id]
+		if !ok || d.Blocked || !now.After(p.at) || d.UsedBytes < p.bytes {
+			continue // no rate yet, nothing to watch, or a new day started
+		}
+		rate := float64(d.UsedBytes-p.bytes) / now.Sub(p.at).Seconds()
+		if needFastPoll(d.RemainingBytes, rate, interval) {
+			s.fastPoll = true
+		}
+	}
+}
+
+// needFastPoll reports whether `remaining` bytes may run out within the next poll at `rate` bytes per second.
+func needFastPoll(remaining int64, rate float64, interval time.Duration) bool {
+	horizon := interval + time.Minute // the newest rrd bucket closes a minute late
+	return rate > 0 && float64(remaining) <= rate*horizon.Seconds()
 }
 
 // managedHostsLocked are the hosts of groups referenced by enabled rules.
@@ -575,6 +631,11 @@ func (s *Service) Bonus(rule string, minutes int) error {
 	return s.withOverrides(rule, func(o *store.Overrides) { o.BonusMin = max(0, o.BonusMin+minutes) })
 }
 
+// BonusMB adds megabytes to today's traffic limit of a rule (negative values reduce an earlier bonus, not below zero).
+func (s *Service) BonusMB(rule string, mb int) error {
+	return s.withOverrides(rule, func(o *store.Overrides) { o.BonusMB = max(0, o.BonusMB+mb) })
+}
+
 // BlockNow blocks a rule's targets until the end of the day (cancels "unblock today").
 func (s *Service) BlockNow(rule string) error {
 	return s.withOverrides(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday = true, false })
@@ -674,24 +735,31 @@ func appendEvent(ev []Event, at time.Time, text string) []Event {
 
 // RuleStatus is today's state of one rule.
 type RuleStatus struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Group     string          `json:"group"`
-	Enabled   bool            `json:"enabled"`
-	Limit     int             `json:"limit_min"`
-	Used      int             `json:"used_min"`
-	Remaining int             `json:"remaining_min"`
-	Blocked   bool            `json:"blocked"`
-	Reason    policy.Reason   `json:"reason,omitempty"`
-	InWindow  bool            `json:"in_window"`
-	Overrides store.Overrides `json:"overrides"`
-	Hosts     []HostStatus    `json:"hosts"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Group     string `json:"group"`
+	Enabled   bool   `json:"enabled"`
+	Limit     int    `json:"limit_min"`
+	Used      int    `json:"used_min"`
+	Remaining int    `json:"remaining_min"`
+	// HasTimeLimit / HasTrafficLimit tell which of the limits the rule has; usage is reported either way.
+	HasTimeLimit    bool            `json:"has_time_limit"`
+	HasTrafficLimit bool            `json:"has_traffic_limit"`
+	LimitBytes      int64           `json:"limit_bytes"`
+	UsedBytes       int64           `json:"used_bytes"`
+	RemainingBytes  int64           `json:"remaining_bytes"`
+	Blocked         bool            `json:"blocked"`
+	Reason          policy.Reason   `json:"reason,omitempty"`
+	InWindow        bool            `json:"in_window"`
+	Overrides       store.Overrides `json:"overrides"`
+	Hosts           []HostStatus    `json:"hosts"`
 }
 
 // HostStatus is one device's share of a rule's usage today.
 type HostStatus struct {
 	MAC     string `json:"mac"`
 	Minutes int    `json:"minutes"`
+	Bytes   int64  `json:"bytes"`
 }
 
 func (s *Service) updateStatusLocked(now time.Time) {
@@ -711,12 +779,16 @@ func (s *Service) updateStatusLocked(now time.Time) {
 	for _, r := range s.cfg.Rules {
 		d := decisions[r.ID]
 		rs := RuleStatus{ID: r.ID, Name: r.Name, Group: r.Group, Enabled: r.Enabled,
-			Limit: d.Limit, Used: d.Used, Remaining: d.Remaining, Blocked: d.Blocked, Reason: d.Reason, InWindow: d.InWindow,
+			Limit: d.Limit, Used: d.Used, Remaining: d.Remaining,
+			HasTimeLimit: d.HasTimeLimit, HasTrafficLimit: d.HasTrafficLimit,
+			LimitBytes: d.LimitBytes, UsedBytes: d.UsedBytes, RemainingBytes: d.RemainingBytes,
+			Blocked: d.Blocked, Reason: d.Reason, InWindow: d.InWindow,
 			Overrides: s.st.Overrides[r.ID].For(date)}
 		if g, ok := s.cfg.GroupByID(r.Group); ok {
 			by := s.st.Ledger.UsedByHost(r.ID, start, end)
+			bytes := s.st.Ledger.UsedBytesByHost(r.ID, start, end)
 			for _, mac := range g.Hosts {
-				rs.Hosts = append(rs.Hosts, HostStatus{MAC: mac, Minutes: by[mac]})
+				rs.Hosts = append(rs.Hosts, HostStatus{MAC: mac, Minutes: by[mac], Bytes: bytes[mac]})
 			}
 		}
 		rules = append(rules, rs)

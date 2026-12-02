@@ -35,6 +35,7 @@ const RequestHeader = "X-AQ-Request"
 type Controller interface {
 	Status() service.Status
 	Bonus(rule string, minutes int) error
+	BonusMB(rule string, mb int) error
 	BlockNow(rule string) error
 	UnblockToday(rule string) error
 	ResetOverrides(rule string) error
@@ -103,11 +104,22 @@ func NewHandler(c Controller, now func() time.Time) http.Handler {
 			applyAndRespond(w, r, c)
 		}
 	}
+	// bonus: {"minutes": n} extends today's time limit, {"mb": n} today's traffic limit
 	mux.HandleFunc("POST /api/rules/{id}/bonus", ruleAction(func(rule string, body []byte) error {
 		var req struct {
 			Minutes int `json:"minutes"`
+			MB      int `json:"mb"`
 		}
-		if err := json.Unmarshal(body, &req); err != nil || req.Minutes == 0 || req.Minutes < -600 || req.Minutes > 600 {
+		if err := json.Unmarshal(body, &req); err != nil || (req.Minutes == 0) == (req.MB == 0) {
+			return errBadRequestf(`ожидается {"minutes": n} или {"mb": n}`)
+		}
+		if req.MB != 0 {
+			if req.MB < -102400 || req.MB > 102400 {
+				return errBadRequestf("mb: целое число от -102400 до 102400, не 0")
+			}
+			return c.BonusMB(rule, req.MB)
+		}
+		if req.Minutes < -600 || req.Minutes > 600 {
 			return errBadRequestf("minutes: целое число от -600 до 600, не 0")
 		}
 		return c.Bonus(rule, req.Minutes)

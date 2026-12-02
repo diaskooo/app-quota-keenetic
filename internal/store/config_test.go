@@ -76,6 +76,13 @@ func TestParseConfigRejects(t *testing.T) {
 			return strings.Replace(s, `{"kind": "application", "id": 2087, "short": "youtube-kids"}`,
 				`{"kind": "group", "id": 2056, "short": "streaming", "group": 2056}`, 1)
 		}, "не может быть поля group"},
+		{"limit_mb over 1 TiB", func(s string) string {
+			return strings.Replace(s, `"limit_min": {"weekday": 120, "weekend": 120}`, `"limit_mb": {"weekday": 2048, "weekend": 1048577}`, 1)
+		}, "limit_mb.weekend должно быть от 0 до 1048576"},
+		{"nothing limited", func(s string) string {
+			s = strings.Replace(s, `"limit_min": {"weekday": 120, "weekend": 120},`, ``, 1)
+			return strings.Replace(s, `"windows": [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "07:00", "to": "22:00"}]`, `"windows": []`, 1)
+		}, "правило ничего не ограничивает"},
 		{"bad target kind", func(s string) string {
 			return strings.Replace(s, `"kind": "application", "id": 28`, `"kind": "app", "id": 28`, 1)
 		}, `неизвестный тип цели "app"`},
@@ -120,6 +127,17 @@ func TestParseConfigAllowsApplicationOfAnotherCategory(t *testing.T) {
 	}
 	if got := c.Rules[0].Targets[1].Group; got != 2056 {
 		t.Errorf("target group = %d, want 2056 kept", got)
+	}
+}
+
+func TestParseConfigTrafficLimitWithoutTimeLimit(t *testing.T) {
+	cfg := strings.Replace(validConfig, `"limit_min": {"weekday": 120, "weekend": 120}`, `"limit_mb": {"weekday": 2048, "weekend": 4096}`, 1)
+	c, err := ParseConfig([]byte(cfg))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if r := c.Rules[0]; r.LimitMin != nil || r.LimitMB == nil || *r.LimitMB != (Limits{Weekday: 2048, Weekend: 4096}) {
+		t.Errorf("limits: min %v, mb %v", r.LimitMin, r.LimitMB)
 	}
 }
 

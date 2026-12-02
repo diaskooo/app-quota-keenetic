@@ -33,7 +33,7 @@ func TestUpdateConfigSavesAndAppliesAtOnce(t *testing.T) {
 	}
 
 	cfg, rev := h.svc.Config()
-	cfg.Rules[0].LimitMin = store.Limits{Weekday: 30, Weekend: 30}
+	cfg.Rules[0].LimitMin = &store.Limits{Weekday: 30, Weekend: 30}
 	newRev, err := h.svc.UpdateConfig(marshal(t, cfg), rev)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +100,7 @@ func TestUpdateConfigRejectsInvalidAndStale(t *testing.T) {
 	if _, err := os.Stat(h.paths.Config); !os.IsNotExist(err) {
 		t.Error("config file written although every update was rejected")
 	}
-	if got, gotRev := h.svc.Config(); gotRev != rev || got.Rules[0].LimitMin != orig.Rules[0].LimitMin {
+	if got, gotRev := h.svc.Config(); gotRev != rev || *got.Rules[0].LimitMin != *orig.Rules[0].LimitMin {
 		t.Error("active config changed by a rejected update")
 	}
 	// unknown fields are rejected too (typos must not silently disable a setting)

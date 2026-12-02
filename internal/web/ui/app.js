@@ -3,11 +3,12 @@
 
 const S = {
   tab: 'today', status: null, cfg: null, rev: '', hosts: null, hostByMac: {},
-  draft: null, draftErr: '', history: null, histRule: '', histDays: 30, diag: null, busy: false,
+  draft: null, draftErr: '', history: null, histRule: '', histDays: 30, histMetric: 'time', diag: null, busy: false,
   login: '', started: false,
 };
 const DAYS = [['mon', 'Пн'], ['tue', 'Вт'], ['wed', 'Ср'], ['thu', 'Чт'], ['fri', 'Пт'], ['sat', 'Сб'], ['sun', 'Вс']];
-const REASON = { limit: 'Лимит исчерпан', window: 'Вне разрешённого времени', manual: 'Заблокировано вручную' };
+const REASON = { limit: 'Время исчерпано', traffic: 'Трафик исчерпан', window: 'Вне разрешённого времени', manual: 'Заблокировано вручную' };
+const MIB = 1048576;
 
 // ---------- helpers ----------
 function h(tag, attrs, ...kids) {
@@ -186,9 +187,17 @@ function viewToday() {
   return out;
 }
 
+// meter is "used of limit" with a progress bar; red once the limit is reached.
+function meter(used, limit, fmt, rest) {
+  const bar = h('div', { class: 'bar' + (used >= limit ? ' over' : '') }, h('div'));
+  bar.firstChild.style.width = (limit > 0 ? Math.min(100, used / limit * 100) : 100) + '%';
+  return [h('div', { class: 'row between', style: null },
+    h('div', {}, h('span', { class: 'big' }, fmt(used)), h('span', { class: 'muted' }, ` из ${fmt(limit)}`)),
+    h('div', { class: 'muted' }, rest)), bar];
+}
+
 function ruleCard(r) {
   const ov = r.overrides || {};
-  const pct = r.limit_min > 0 ? Math.min(100, r.used_min / r.limit_min * 100) : 100;
   let chip;
   if (!r.enabled) chip = h('span', { class: 'chip status off' }, 'Выключено');
   else if (r.blocked) chip = h('span', { class: 'chip status bad' }, REASON[r.reason] || 'Заблокировано');
@@ -196,36 +205,45 @@ function ruleCard(r) {
   else if (S.status.paused) chip = h('span', { class: 'chip status warn' }, 'Пауза');
   else chip = h('span', { class: 'chip status good' }, 'Доступно');
 
-  const bar = h('div', { class: 'bar' + (r.blocked ? ' over' : '') }, h('div'));
-  bar.firstChild.style.width = pct + '%';
+  const meters = [];
+  if (r.has_time_limit) meters.push(meter(r.used_min, r.limit_min, fmtMin, r.remaining_min > 0 ? `осталось ${fmtMin(r.remaining_min)}` : 'время исчерпано'));
+  if (r.has_traffic_limit) meters.push(meter(r.used_bytes, r.limit_bytes, fmtBytes, r.remaining_bytes > 0 ? `осталось ${fmtBytes(r.remaining_bytes)}` : 'трафик исчерпан'));
+  const unlimited = [];
+  if (!r.has_time_limit) unlimited.push('время ' + fmtMin(r.used_min));
+  if (!r.has_traffic_limit && r.used_bytes > 0) unlimited.push('трафик ' + fmtBytes(r.used_bytes));
 
   const extras = [];
   if (ov.bonus_min) extras.push(h('span', { class: 'chip' }, `+${fmtMin(ov.bonus_min)} добавлено сегодня`));
+  if (ov.bonus_mb) extras.push(h('span', { class: 'chip' }, `+${fmtBytes(ov.bonus_mb * MIB)} трафика добавлено сегодня`));
   if (!r.in_window && r.enabled) extras.push(h('span', { class: 'chip' }, 'сейчас вне разрешённого времени'));
 
   const rule = r.id, base = `/api/rules/${encodeURIComponent(rule)}`;
   const bonus = m => action(base + '/bonus', { minutes: m }, `Добавлено ${fmtMin(m)}`);
+  const bonusMB = mb => action(base + '/bonus', { mb }, `Добавлено ${fmtBytes(mb * MIB)}`);
   const acts = [
-    h('button', { class: 'btn', onclick: () => bonus(15) }, '+15 мин'),
-    h('button', { class: 'btn', onclick: () => bonus(30) }, '+30 мин'),
-    h('button', { class: 'btn', onclick: () => bonus(60) }, '+1 ч'),
+    r.has_time_limit ? [
+      h('button', { class: 'btn', onclick: () => bonus(15) }, '+15 мин'),
+      h('button', { class: 'btn', onclick: () => bonus(30) }, '+30 мин'),
+      h('button', { class: 'btn', onclick: () => bonus(60) }, '+1 ч')] : null,
+    r.has_traffic_limit ? [
+      h('button', { class: 'btn', onclick: () => bonusMB(500) }, '+500 МБ'),
+      h('button', { class: 'btn', onclick: () => bonusMB(1024) }, '+1 ГБ')] : null,
     r.blocked
       ? h('button', { class: 'btn primary', onclick: () => action(base + '/unblock', {}, 'Ограничение снято до конца дня') }, 'Разрешить до конца дня')
       : h('button', { class: 'btn danger', onclick: () => action(base + '/block', {}, 'Заблокировано до конца дня') }, 'Заблокировать сейчас'),
   ];
-  if (ov.bonus_min || ov.block_now || ov.unblock_today) {
+  if (ov.bonus_min || ov.bonus_mb || ov.block_now || ov.unblock_today) {
     acts.push(h('button', { class: 'btn', onclick: () => action(base + '/reset', {}, 'Ручные действия отменены') }, 'Отменить ручные действия'));
   }
 
   return h('div', { class: 'card' + (r.enabled ? '' : ' dim') },
     h('div', { class: 'row between' }, h('div', { class: 'grow' }, h('div', { class: 'title' }, r.name), h('div', { class: 'muted' }, groupName(r.group))), chip),
-    h('div', { class: 'row between', style: null },
-      h('div', {}, h('span', { class: 'big' }, fmtMin(r.used_min)), h('span', { class: 'muted' }, ` из ${fmtMin(r.limit_min)}`)),
-      h('div', { class: 'muted' }, r.remaining_min > 0 ? `осталось ${fmtMin(r.remaining_min)}` : 'лимит исчерпан')),
-    bar,
+    meters,
+    unlimited.length ? h('div', { class: 'muted' }, (meters.length ? 'Без лимита: ' : 'Сегодня: ') + unlimited.join(', ')) : null,
     extras.length ? h('div', { class: 'row' }, extras) : null,
     (r.hosts || []).length ? h('ul', { class: 'hosts' },
-      r.hosts.map(x => h('li', {}, h('span', { class: 'row' }, h('span', { class: 'dot' + ((S.hostByMac[x.mac] || {}).active ? ' on' : '') }), hostName(x.mac)), h('span', {}, fmtMin(x.minutes))))) : null,
+      r.hosts.map(x => h('li', {}, h('span', { class: 'row' }, h('span', { class: 'dot' + ((S.hostByMac[x.mac] || {}).active ? ' on' : '') }), hostName(x.mac)),
+        h('span', {}, fmtMin(x.minutes) + (x.bytes > 0 || r.has_traffic_limit ? ' · ' + fmtBytes(x.bytes || 0) : ''))))) : null,
     r.enabled ? h('div', { class: 'actions' }, acts) : null);
 }
 
@@ -265,6 +283,14 @@ function windowsText(ws) {
   }).join('; ');
 }
 
+// limitsText: "Лимит: будни 2 ч, выходные 3 ч · Трафик: будни 2 ГБ, выходные 5 ГБ".
+function limitsText(r) {
+  const parts = [];
+  if (r.limit_min) parts.push(`Лимит: будни ${fmtMin(r.limit_min.weekday)}, выходные ${fmtMin(r.limit_min.weekend)}`);
+  if (r.limit_mb) parts.push(`Трафик: будни ${fmtBytes(r.limit_mb.weekday * MIB)}, выходные ${fmtBytes(r.limit_mb.weekend * MIB)}`);
+  return parts.length ? parts.join(' · ') : 'Без лимитов';
+}
+
 function viewRules() {
   ensureCategories();
   const out = [];
@@ -280,7 +306,7 @@ function viewRules() {
           },
         }), 'вкл')),
       h('div', { class: 'row', style: null }, r.targets.map(t => h('span', { class: 'chip' }, targetLabel(t)))),
-      h('div', { class: 'muted' }, `Лимит: будни ${fmtMin(r.limit_min.weekday)}, выходные ${fmtMin(r.limit_min.weekend)} · Время: ${windowsText(r.windows)}`),
+      h('div', { class: 'muted' }, limitsText(r) + ` · Время: ${windowsText(r.windows)}`),
       h('div', { class: 'actions' },
         h('button', { class: 'btn', onclick: () => { S.draft = Object.assign({ windows: [], targets: [] }, clone(r), { _new: false }); S.draftErr = ''; render(); } }, 'Изменить'),
         h('button', {
@@ -388,7 +414,17 @@ function viewRuleEditor() {
     },
   });
 
-  const num = (obj, key) => h('input', { type: 'number', min: 0, max: 1440, step: 5, value: obj[key], oninput: e => { obj[key] = parseInt(e.target.value, 10) || 0; } });
+  const num = (obj, key, maxV, step) => h('input', { type: 'number', min: 0, max: maxV, step, value: obj[key], oninput: e => { obj[key] = parseInt(e.target.value, 10) || 0; } });
+  // a limit is switched on or off as a whole; off = null, so the rule has no such limit
+  const limitBlock = (key, title, unit, def, maxV, step) => [
+    h('div', { class: 'row', style: null }, h('label', { class: 'switch' }, h('input', {
+      type: 'checkbox', checked: !!d[key], onchange: e => { d[key] = e.target.checked ? Object.assign({}, def) : null; render(); },
+    }), title)),
+    d[key] ? h('div', { class: 'row' },
+      h('span', { class: 'inline' }, 'будни', num(d[key], 'weekday', maxV, step)),
+      h('span', { class: 'inline' }, 'выходные', num(d[key], 'weekend', maxV, step)),
+      h('span', { class: 'muted' }, unit)) : null,
+  ];
 
   const windows = d.windows.map((w, i) => h('div', { class: 'window' },
     h('div', { class: 'days' }, DAYS.map(([id, label]) => h('button', {
@@ -414,8 +450,11 @@ function viewRuleEditor() {
       chips(apps, t => t.short),
       search, results,
       h('div', { class: 'muted' }, 'Время всех выбранных категорий и приложений считается общим. Категория учитывает все свои приложения — добавлять их отдельно не нужно.'),
-      h('label', { class: 'field' }, 'Лимит в день, минут'),
-      h('div', { class: 'row' }, h('span', { class: 'inline' }, 'будни', num(d.limit_min, 'weekday')), h('span', { class: 'inline' }, 'выходные', num(d.limit_min, 'weekend'))),
+      h('label', { class: 'field' }, 'Лимиты в день'),
+      limitBlock('limit_min', 'Лимит времени', 'минут', { weekday: 120, weekend: 120 }, 1440, 5),
+      limitBlock('limit_mb', 'Лимит трафика', 'МБ (1 ГБ = 1024 МБ)', { weekday: 2048, weekend: 2048 }, 1048576, 256),
+      d.limit_min || d.limit_mb ? h('div', { class: 'muted' }, 'Доступ закрывается, когда исчерпан любой из лимитов. Трафик считается вместе: загрузка и отдача.')
+        : h('div', { class: 'muted' }, 'Без лимитов правило ограничивает только время суток (интервалы ниже).'),
       h('label', { class: 'field' }, 'Когда разрешено пользоваться'),
       d.windows.length ? null : h('div', { class: 'muted' }, 'Весь день (в пределах лимита).'),
       windows,
@@ -465,6 +504,8 @@ async function saveDraft() {
   const isNew = d._new;
   delete d._new;
   if (!d.threshold_bytes) delete d.threshold_bytes;
+  if (!d.limit_min) delete d.limit_min;
+  if (!d.limit_mb) delete d.limit_mb;
   if (!d.windows.length) delete d.windows;
   const err = await saveConfig(c => {
     const i = c.rules.findIndex(x => x.id === d.id);
@@ -548,67 +589,92 @@ function viewHistory() {
   if (!rules.length) return h('p', { class: 'muted' }, 'Правил нет.');
   if (!rules.some(r => r.id === S.histRule)) S.histRule = rules[0].id;
   const rule = rules.find(r => r.id === S.histRule);
+  const traffic = S.histMetric === 'traffic';
   const controls = h('div', { class: 'row controls' },
     h('select', { onchange: e => { S.histRule = e.target.value; render(); } }, rules.map(r => h('option', { value: r.id, selected: r.id === S.histRule ? 'selected' : null }, r.name))),
-    h('select', { onchange: e => { S.histDays = +e.target.value; loadHistory(); } }, [7, 30, 90].map(n => h('option', { value: n, selected: n === S.histDays ? 'selected' : null }, `${n} дней`))));
+    h('select', { onchange: e => { S.histDays = +e.target.value; loadHistory(); } }, [7, 30, 90].map(n => h('option', { value: n, selected: n === S.histDays ? 'selected' : null }, `${n} дней`))),
+    segmented([['time', 'Время'], ['traffic', 'Трафик']], traffic ? 'traffic' : 'time', v => { S.histMetric = v; render(); }, 'Величина'));
   if (!S.history) return [controls, h('p', { class: 'muted' }, 'Загрузка…')];
 
+  // the limit line follows the current settings; none when the rule has no such limit
+  const lim = traffic ? rule.limit_mb : rule.limit_min;
+  const scale = traffic ? MIB : 1;
+  const fmt = traffic ? fmtBytes : fmtMin;
   const rows = S.history.days.map(d => ({ date: d.date, rd: d.rules[rule.id], partial: false }))
     .concat([{ date: S.history.today.date, rd: S.history.today.rules[rule.id], partial: true }])
-    .map(x => ({ date: x.date, minutes: x.rd ? x.rd.minutes : 0, hosts: (x.rd && x.rd.hosts) || {}, partial: x.partial,
-      limit: isWeekend(x.date) ? rule.limit_min.weekend : rule.limit_min.weekday }));
-  const total = rows.filter(r => !r.partial).reduce((a, r) => a + r.minutes, 0);
+    .map(x => ({ date: x.date, partial: x.partial,
+      value: x.rd ? (traffic ? x.rd.bytes || 0 : x.rd.minutes) : 0,
+      hosts: (x.rd && (traffic ? x.rd.host_bytes : x.rd.hosts)) || {},
+      limit: lim ? (isWeekend(x.date) ? lim.weekend : lim.weekday) * scale : null }));
+  const total = rows.filter(r => !r.partial).reduce((a, r) => a + r.value, 0);
   const closed = rows.filter(r => !r.partial).length;
 
   return [controls,
     h('div', { class: 'card' },
-      h('div', { class: 'title' }, `${rule.name}: минут в день`),
-      h('div', { class: 'muted' }, closed ? `В среднем ${fmtMin(total / closed)} в день за ${closed} дн.` : 'Завершённых дней пока нет — история пополняется в полночь.'),
-      chart(rows),
-      h('div', { class: 'legend' }, h('span', {}, h('span', { class: 'sq' }), 'минуты'), h('span', {}, h('span', { class: 'sq partial' }), 'сегодня (идёт)'), h('span', {}, h('span', { class: 'sw' }), 'лимит (по текущим настройкам)'))),
+      h('div', { class: 'title' }, `${rule.name}: ${traffic ? 'трафик' : 'минут'} в день`),
+      h('div', { class: 'muted' }, closed ? `В среднем ${fmt(total / closed)} в день за ${closed} дн.` : 'Завершённых дней пока нет — история пополняется в полночь.'),
+      chart(rows, traffic ? BYTES_AXIS : MINUTES_AXIS),
+      h('div', { class: 'legend' }, h('span', {}, h('span', { class: 'sq' }), traffic ? 'трафик' : 'минуты'), h('span', {}, h('span', { class: 'sq partial' }), 'сегодня (идёт)'),
+        lim ? h('span', {}, h('span', { class: 'sw' }), 'лимит (по текущим настройкам)') : null)),
     h('div', { class: 'card' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'День'), h('th', { class: 'num' }, 'Минут'), h('th', {}, 'По устройствам'))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'День'), h('th', { class: 'num' }, traffic ? 'Трафик' : 'Минут'), h('th', {}, 'По устройствам'))),
       h('tbody', {}, rows.slice().reverse().map(r => h('tr', {},
         h('td', {}, fmtDate(r.date) + (r.partial ? ' (сегодня)' : '')),
-        h('td', { class: 'num' }, fmtMin(r.minutes)),
-        h('td', { class: 'muted' }, Object.entries(r.hosts).filter(([, m]) => m > 0).map(([mac, m]) => `${hostName(mac)}: ${fmtMin(m)}`).join(', ') || '—')))))),
+        h('td', { class: 'num' }, fmt(r.value)),
+        h('td', { class: 'muted' }, Object.entries(r.hosts).filter(([, m]) => m > 0).map(([mac, m]) => `${hostName(mac)}: ${fmt(m)}`).join(', ') || '—')))))),
   ];
 }
 
+// Axes of the history chart: nice top value, grid step and tick label.
+const MINUTES_AXIS = {
+  fmt: fmtMin, label: 'Минуты по дням',
+  scale(maxV) { const top = Math.ceil(Math.max(60, maxV) / 60) * 60; return { top, step: top <= 240 ? 60 : top <= 600 ? 120 : 240, tick: v => v / 60 + ' ч' }; },
+};
+const BYTES_AXIS = {
+  fmt: fmtBytes, label: 'Трафик по дням',
+  scale(maxV) {
+    // grid step: a round number of KB/MB/GB giving at most 5 lines; ticks then read 1 ГБ, 2 ГБ, …
+    maxV = Math.max(MIB, maxV);
+    let unit = 1;
+    while (unit * 1024 <= maxV) unit *= 1024;
+    const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500].map(x => x * unit).find(x => maxV / x <= 5) || 1024 * unit;
+    return { top: Math.ceil(maxV / step) * step, step, tick: fmtBytes };
+  },
+};
+
 // chart draws one series of daily bars with a dashed per-day limit step and a hover tooltip.
-function chart(rows) {
-  const W = Math.max(300, Math.min(760, document.getElementById('view').clientWidth - 30)), H = 200, padL = 34, padB = 22, padT = 8, plotW = W - padL - 4, plotH = H - padT - padB;
-  const maxV = Math.max(60, ...rows.map(r => Math.max(r.minutes, r.limit)));
-  const top = Math.ceil(maxV / 60) * 60;
+function chart(rows, axis) {
+  const W = Math.max(300, Math.min(760, document.getElementById('view').clientWidth - 30)), H = 200, padB = 22, padT = 8;
+  const { top, step: stepH, tick } = axis.scale(Math.max(...rows.map(r => Math.max(r.value, r.limit || 0))));
+  const padL = axis === BYTES_AXIS ? 58 : 34, plotW = W - padL - 4, plotH = H - padT - padB;
   const y = v => padT + plotH - v / top * plotH;
   const slot = plotW / rows.length, bw = Math.max(2, Math.min(28, slot - 2));
   const g = [];
-  const stepH = top <= 240 ? 60 : top <= 600 ? 120 : 240;
-  for (let v = 0; v <= top; v += stepH) {
+  for (let v = 0; v <= top + 1e-9; v += stepH) {
     g.push(s('line', { class: 'gridline', x1: padL, x2: W - 4, y1: y(v), y2: y(v) }));
-    g.push(s('text', { class: 'axis', x: padL - 6, y: y(v) + 4, 'text-anchor': 'end' }, v / 60 + ' ч'));
+    g.push(s('text', { class: 'axis', x: padL - 6, y: y(v) + 4, 'text-anchor': 'end' }, tick(v)));
   }
   const wrap = h('div', { class: 'chart' });
   const tip = h('div', { class: 'tip', hidden: true });
   let limitPath = '';
   rows.forEach((r, i) => {
     const x = padL + i * slot + (slot - bw) / 2;
-    const bh = Math.max(0, plotH - (y(r.minutes) - padT));
+    const bh = Math.max(0, plotH - (y(r.value) - padT));
     const rad = Math.min(4, bw / 2, bh);
     // bar with rounded top, square base
-    const d = bh > 0 ? `M${x},${y(0)} V${y(r.minutes) + rad} Q${x},${y(r.minutes)} ${x + rad},${y(r.minutes)} H${x + bw - rad} Q${x + bw},${y(r.minutes)} ${x + bw},${y(r.minutes) + rad} V${y(0)} Z` : '';
+    const d = bh > 0 ? `M${x},${y(0)} V${y(r.value) + rad} Q${x},${y(r.value)} ${x + rad},${y(r.value)} H${x + bw - rad} Q${x + bw},${y(r.value)} ${x + bw},${y(r.value) + rad} V${y(0)} Z` : '';
     const lx0 = padL + i * slot, lx1 = lx0 + slot;
-    limitPath += `${i ? 'L' : 'M'}${lx0},${y(r.limit)} L${lx1},${y(r.limit)} `;
+    if (r.limit != null) limitPath += `${limitPath ? 'L' : 'M'}${lx0},${y(r.limit)} L${lx1},${y(r.limit)} `;
     const mark = s('path', { class: 'barmark' + (r.partial ? ' partial' : ''), d });
     const hit = s('rect', {
       class: 'hit', x: lx0, y: padT, width: slot, height: plotH,
       onmouseenter: () => {
         mark.classList.add('hover');
-        tip.replaceChildren(h('div', {}, h('b', {}, fmtDate(r.date)), r.partial ? ' (идёт)' : ''), h('div', {}, `${fmtMin(r.minutes)} из ${fmtMin(r.limit)}`));
+        tip.replaceChildren(h('div', {}, h('b', {}, fmtDate(r.date)), r.partial ? ' (идёт)' : ''), h('div', {}, axis.fmt(r.value) + (r.limit != null ? ` из ${axis.fmt(r.limit)}` : '')));
         tip.hidden = false;
         const box = wrap.getBoundingClientRect(), k = box.width / W;
         tip.style.left = Math.min(box.width - 150, Math.max(0, (lx0 + slot / 2) * k - 60)) + 'px';
-        tip.style.top = Math.max(0, y(Math.max(r.minutes, r.limit)) * k - 52) + 'px';
+        tip.style.top = Math.max(0, y(Math.max(r.value, r.limit || 0)) * k - 52) + 'px';
       },
       onmouseleave: () => { mark.classList.remove('hover'); tip.hidden = true; },
     });
@@ -620,8 +686,8 @@ function chart(rows) {
       g.push(s('text', { class: 'axis', x: lx0 + slot / 2, y: H - 6, 'text-anchor': 'middle' }, r.date.slice(8, 10) + '.' + r.date.slice(5, 7)));
     }
   });
-  g.push(s('path', { class: 'limit', d: limitPath }));
-  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Минуты по дням; точные значения — в таблице ниже' }, g);
+  if (limitPath) g.push(s('path', { class: 'limit', d: limitPath }));
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': axis.label + '; точные значения — в таблице ниже' }, g);
   wrap.append(svg, tip);
   return wrap;
 }

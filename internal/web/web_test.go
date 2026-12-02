@@ -93,6 +93,10 @@ func (f *fakeCtl) rule(name, rule string) error {
 	}
 	return nil
 }
+func (f *fakeCtl) BonusMB(rule string, mb int) error {
+	f.calls = append(f.calls, "bonus-mb:"+itoa(mb))
+	return f.rule("bonus", rule)
+}
 func (f *fakeCtl) Bonus(rule string, m int) error {
 	f.calls = append(f.calls, "bonus-amount:"+itoa(m))
 	return f.rule("bonus", rule)
@@ -185,6 +189,10 @@ func TestActions(t *testing.T) {
 		{"bonus zero rejected", "/api/rules/youtube/bonus", `{"minutes":0}`, http.StatusBadRequest, nil},
 		{"bonus too large", "/api/rules/youtube/bonus", `{"minutes":1000}`, http.StatusBadRequest, nil},
 		{"bonus bad json", "/api/rules/youtube/bonus", `{`, http.StatusBadRequest, nil},
+		{"traffic bonus", "/api/rules/youtube/bonus", `{"mb":500}`, http.StatusOK, []string{"bonus-mb:500", "bonus:youtube", "apply"}},
+		{"traffic bonus too large", "/api/rules/youtube/bonus", `{"mb":200000}`, http.StatusBadRequest, nil},
+		{"minutes and mb together", "/api/rules/youtube/bonus", `{"minutes":15,"mb":500}`, http.StatusBadRequest, nil},
+		{"bonus empty", "/api/rules/youtube/bonus", `{}`, http.StatusBadRequest, nil},
 		{"block", "/api/rules/youtube/block", ``, http.StatusOK, []string{"block:youtube", "apply"}},
 		{"unblock", "/api/rules/youtube/unblock", ``, http.StatusOK, []string{"unblock:youtube", "apply"}},
 		{"reset", "/api/rules/youtube/reset", ``, http.StatusOK, []string{"reset:youtube", "apply"}},
