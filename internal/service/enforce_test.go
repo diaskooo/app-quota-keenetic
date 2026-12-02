@@ -158,6 +158,31 @@ func TestManualActionsApplyWithoutPolling(t *testing.T) {
 	}
 }
 
+// The page applies an action within its request; when the browser drops the request (page reloaded) the
+// action is still enforced and no poll error is shown.
+func TestApplyOutlivesCancelledRequest(t *testing.T) {
+	h := newHarnessMode(t, ModeRun, tue.Add(9*time.Hour+55*time.Minute), limitConfig(t, 30, tablet),
+		map[string]func(time.Time) bool{tablet: between(tue, [2]string{"10:00", "10:40"})})
+	h.runUntil(t, tue.Add(10*time.Hour+45*time.Minute), 5*time.Minute)
+	if !h.r.blocks(tablet) {
+		t.Fatal("precondition: blocked by limit")
+	}
+	if err := h.svc.Bonus("youtube", 30); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := h.svc.Apply(ctx); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if h.r.blocks(tablet) {
+		t.Error("bonus was not enforced")
+	}
+	if st := h.svc.Status(); st.LastError != "" {
+		t.Errorf("LastError = %q, want empty", st.LastError)
+	}
+}
+
 func TestPauseLiftsQuotaBlocksButKeepsBase(t *testing.T) {
 	h := newHarnessMode(t, ModeRun, tue.Add(9*time.Hour+55*time.Minute), limitConfig(t, 10, tablet),
 		map[string]func(time.Time) bool{tablet: between(tue, [2]string{"10:00", "11:00"})})
