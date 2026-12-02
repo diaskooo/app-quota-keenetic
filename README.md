@@ -33,6 +33,9 @@
 
 ## Как это выглядит
 
+**[Попробовать демо](https://diaskooo.github.io/app-quota-keenetic/)** — интерфейс в браузере на выдуманных данных,
+без роутера: можно добавлять время, блокировать, править правила и группы (до перезагрузки страницы).
+
 ![Экран «Сегодня» на компьютере: карточки правил с потраченным временем и трафиком, остатком и кнопками +15 мин, блокировки и разрешения до конца дня](docs/img/today-desktop.png)
 
 <p>
@@ -261,6 +264,7 @@ Go без внешних зависимостей, кроме `golang.org/x/cryp
 
 ```powershell
 go run ./tools/demo                            # интерфейс на синтетических данных: http://127.0.0.1:8090, пароль demo
+go run ./tools/demo -export _site              # то же статикой для GitHub Pages (.github/workflows/pages.yml)
 pwsh ./build.ps1 vet                           # gofmt + go vet
 pwsh ./build.ps1 test                          # тесты
 pwsh ./build.ps1 package                       # dist/: архивы, архивы /opt, .ipk, SHA256SUMS

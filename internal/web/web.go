@@ -26,6 +26,13 @@ import (
 //go:embed ui
 var uiFiles embed.FS
 
+// UI returns the page's static files (index.html, app.js, style.css, fonts, icons) as served at "/".
+// tools/demo uses it to build the static demo for GitHub Pages.
+func UI() fs.FS {
+	static, _ := fs.Sub(uiFiles, "ui")
+	return static
+}
+
 // RequestHeader must be present on every state-changing request. Browsers cannot add a custom header to a
 // cross-site request without a CORS preflight, which this server never approves — together with
 // Sec-Fetch-Site this replaces Origin checks (the Keenetic proxy strips Origin and Referer).
@@ -274,7 +281,7 @@ func NewHandler(c Controller, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "нет такого метода API")
 	})
-	static, _ := fs.Sub(uiFiles, "ui")
+	static := UI()
 	files := http.FileServerFS(static)
 	sw, swErr := serviceWorker(static)
 	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {

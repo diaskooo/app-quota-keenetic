@@ -66,4 +66,6 @@
   `dist/appquota-<arch>-opt.tar.gz`, пакеты `dist/appquota-<arch>.ipk` и `dist/SHA256SUMS`; `-Arch mipsel|aarch64` — одна архитектура;
   `deploy` — копирование на роутер (Entware SSH, порт 222, архитектура по `uname -m`).
 - `go run ./tools/demo` — интерфейс на http://127.0.0.1:8090 с синтетическими данными (проверка вёрстки, скриншоты;
-  вход — любое имя, пароль `demo`).
+  вход — любое имя, пароль `demo`). `-export <каталог>` — статическое демо для GitHub Pages: файлы страницы, снимки API
+  в `data/` и `tools/demo/pages/mock.js`, который отвечает на `/api/` в браузере (повторяет `internal/policy`:
+  меняете правила расчёта — меняйте и его). Публикует `.github/workflows/pages.yml` при push в `main`.

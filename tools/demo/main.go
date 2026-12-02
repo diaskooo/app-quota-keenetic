@@ -3,6 +3,7 @@
 //
 //	go run ./tools/demo            # http://127.0.0.1:8090
 //	go run ./tools/demo -listen 127.0.0.1:9000
+//	go run ./tools/demo -export _site   # static demo for GitHub Pages (see .github/workflows/pages.yml)
 package main
 
 import (
@@ -83,8 +84,16 @@ type demo struct {
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8090", "address")
+	exportDir := flag.String("export", "", "write the static demo (page, mock.js, API snapshots) to this directory and exit")
 	flag.Parse()
 	d := newDemo()
+	if *exportDir != "" {
+		if err := export(*exportDir, d); err != nil {
+			log.Fatalf("экспорт: %v", err)
+		}
+		log.Printf("статическое демо записано в %s", *exportDir)
+		return
+	}
 	log.Printf("demo UI: http://%s (вход: любое имя, пароль demo)", *listen)
 	log.Fatal(http.ListenAndServe(*listen, web.NewHandler(d, time.Now)))
 }
@@ -369,14 +378,20 @@ func (d *demo) Hosts(context.Context) ([]service.HostInfo, error) {
 	return out, nil
 }
 
-func (d *demo) Catalog(_ context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error) {
+// allCatalog is the demo's NTCE catalog: categories, then applications.
+func allCatalog() []router.CatalogItem {
 	all := append([]router.CatalogItem(nil), groups...)
 	for _, a := range apps {
 		all = append(all, router.CatalogItem{Kind: router.KindApplication, ID: a.t.ID, Short: a.short, Long: a.long, Group: a.group, GroupID: groupID(a.group)})
 	}
+	return all
+}
+
+// Catalog finds by name; without a query it lists the categories. mock.js (the static demo) does the same.
+func (d *demo) Catalog(_ context.Context, q string, kind router.TargetKind, limit int) ([]router.CatalogItem, error) {
 	out := []router.CatalogItem{}
 	q = strings.ToLower(q)
-	for _, it := range all {
+	for _, it := range allCatalog() {
 		if kind != "" && it.Kind != kind {
 			continue
 		}
