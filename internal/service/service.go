@@ -372,6 +372,7 @@ type planItem struct {
 func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Query, []planItem) {
 	var qs []router.Query
 	var plan []planItem
+	groupOf := s.groupOf()
 	for _, rule := range s.cfg.Rules {
 		if !rule.Enabled {
 			continue
@@ -380,6 +381,7 @@ func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Q
 		if !ok {
 			continue
 		}
+		targets := countedTargets(rule.Targets, groupOf)
 		for _, mac := range g.Hosts {
 			wm := s.st.Ledger.Watermark(rule.ID, mac)
 			detail := usage.DetailFor(wm, rs.Uptime)
@@ -388,7 +390,7 @@ func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Q
 			// opened and closed while nobody looked: ask for every target once, accepting a few router log errors.
 			probeAll := wm == 0 || detail > 1
 			p := planItem{rule: rule, mac: mac, detail: detail}
-			for _, t := range rule.Targets {
+			for _, t := range targets {
 				rt := t.RouterTarget()
 				if seen, ok := s.st.Seen[mac][targetKey(rt)]; rt.Kind == router.KindHost || probeAll || (ok && now.Unix()-seen <= window) {
 					qs = append(qs, router.Query{MAC: mac, Target: rt, Detail: detail})
@@ -399,6 +401,33 @@ func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Q
 		}
 	}
 	return qs, plan
+}
+
+// countedTargets are the rule targets whose series are summed for accounting: an application whose category is
+// a target of the same rule is left out, its traffic is already in the category's series (validation rejects
+// such a pair only when the application's group is known, older configs may still hold one).
+func countedTargets(ts []store.Target, groupOf func(app int) int) []store.Target {
+	groups := map[int]bool{}
+	for _, t := range ts {
+		if t.Kind == router.KindGroup {
+			groups[t.ID] = true
+		}
+	}
+	if len(groups) == 0 {
+		return ts
+	}
+	out := make([]store.Target, 0, len(ts))
+	for _, t := range ts {
+		g := t.Group
+		if g == 0 && t.Kind == router.KindApplication {
+			g = groupOf(t.ID)
+		}
+		if t.Kind == router.KindApplication && groups[g] {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // rolloverLocked closes the previous day into history when the local date changes.
@@ -488,9 +517,11 @@ func (s *Service) updateFastPollLocked(now time.Time) {
 	prev := s.trafficPrev
 	s.trafficPrev = map[string]trafficSample{}
 	s.fastPoll = false
+	date, _, _ := usage.Day(now, s.zone)
+	lifted := s.st.Paused || !s.cfg.Enabled || s.st.Uninstalled
 	for id, d := range s.decisionsLocked(now) {
-		if !d.HasTrafficLimit {
-			continue
+		if !d.HasTrafficLimit || lifted || d.RemainingBytes == 0 || s.st.Overrides[id].For(date).UnblockToday {
+			continue // nothing the limit could switch on today: no need to watch it closely
 		}
 		s.trafficPrev[id] = trafficSample{at: now, bytes: d.UsedBytes}
 		p, ok := prev[id]
@@ -645,13 +676,14 @@ func (s *Service) applyLocked(ctx context.Context, ch changes) applied {
 		}
 	}
 	// leases dropped without commands (the owner changed the setting) need no write-ahead
+	settled := false // a lease became final or was dropped: saved at once (see the end)
 	if len(ch.shapes) == 0 && ok.shapes && !maps.Equal(ch.shapeLeases, s.st.Shapes) {
 		s.st.Shapes = ch.shapeLeases
-		s.dirty = true
+		s.dirty, settled = true, true
 	}
 	if len(ch.qos) == 0 && ok.qos && !ch.qosLease.Equal(s.st.QoS) {
 		s.st.QoS = ch.qosLease
-		s.dirty = true
+		s.dirty, settled = true, true
 	}
 
 	parts := [][]string{ch.profiles, ch.shapes, ch.qos}
@@ -679,15 +711,22 @@ func (s *Service) applyLocked(ctx context.Context, ch changes) applied {
 			}
 			if len(ch.shapes) > 0 && ok.shapes {
 				s.st.Shapes = ch.shapeLeases
-				s.dirty = true
+				s.dirty, settled = true, true
 			}
 			if len(ch.qos) > 0 && ok.qos {
 				s.st.QoS = ch.qosLease
-				s.dirty = true
+				s.dirty, settled = true, true
 			}
 			if len(problems) == 0 {
 				s.log.Printf("настройки роутера обновлены: %d команд", len(all))
 			}
+		}
+	}
+	if settled {
+		// A pending lease left on disk would make the next start take the owner's later edit for appquota's
+		// unfinished change. Leases change only at window edges and on the owner's edits, so this is rare.
+		if err := s.saveLocked(); err != nil {
+			s.log.Printf("состояние не сохранено: %v", err)
 		}
 	}
 	if len(problems) > 0 {
@@ -938,6 +977,9 @@ type QoSStatus struct {
 	Category string `json:"category"`
 	Priority int    `json:"priority"`
 	Active   bool   `json:"active"`
+	// Actual is the priority the groupset holds by appquota's order (0 = not set yet). It differs from Priority
+	// when two entries of the same priority are in force at once: they take adjacent places.
+	Actual int `json:"actual,omitempty"`
 }
 
 // HostStatus is one device's share of a rule's usage today.
@@ -987,7 +1029,11 @@ func (s *Service) updateStatusLocked(now time.Time) {
 	s.status.QoS = make([]QoSStatus, 0, len(s.cfg.QoS))
 	for _, q := range s.cfg.QoS {
 		_, active := want[q.Category]
-		s.status.QoS = append(s.status.QoS, QoSStatus{Category: q.Category, Priority: q.Priority, Active: active})
+		qs := QoSStatus{Category: q.Category, Priority: q.Priority, Active: active}
+		if l := s.st.QoS; active && l != nil && slices.Contains(l.Placed, q.Category) {
+			qs.Actual = slices.Index(l.Set, q.Category) + 1
+		}
+		s.status.QoS = append(s.status.QoS, qs)
 	}
 }
 

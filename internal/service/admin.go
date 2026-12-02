@@ -39,11 +39,12 @@ func (e *ConfigError) Error() string { return e.Err.Error() }
 func (e *ConfigError) Unwrap() error { return e.Err }
 
 type catalogCache struct {
-	mu      sync.Mutex
-	items   []router.CatalogItem
-	loaded  time.Time // of items
-	tried   time.Time // last load attempt
-	failing bool      // the last attempt failed (logged once per failure streak)
+	mu       sync.Mutex
+	items    []router.CatalogItem
+	appGroup map[int]int // application id -> its group id in items; replaced, never changed
+	loaded   time.Time   // of items
+	tried    time.Time   // last load attempt
+	failing  bool        // the last attempt failed (logged once per failure streak)
 }
 
 // pollInterval is the current poll interval (the config can change at runtime).
@@ -66,6 +67,7 @@ func (s *Service) Config() (*store.Config, string) {
 	rev, raw := revision(s.cfg)
 	var c store.Config
 	_ = json.Unmarshal(raw, &c)
+	c.FillGroups(s.groupOf()) // lets the page drop an application when its category is added
 	return &c, rev
 }
 
@@ -76,6 +78,11 @@ func (s *Service) UpdateConfig(raw []byte, ifRevision string) (string, error) {
 	c, err := store.ParseConfig(raw)
 	if err != nil {
 		return "", &ConfigError{err}
+	}
+	if c.FillGroups(s.groupOf()) {
+		if err := c.Validate(); err != nil {
+			return "", &ConfigError{fmt.Errorf("invalid config:\n%w", err)}
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -353,23 +360,53 @@ func (s *Service) Catalog(ctx context.Context, q string, kind router.TargetKind,
 }
 
 // catalogItems returns the cached catalog, loading it only when there is none yet (a request before the first
-// poll cycle). A catalog older than catalogTTL is still served: refreshCatalog replaces it.
+// poll cycle) and the last attempt is older than catalogRetry. A catalog older than catalogTTL is still served:
+// refreshCatalog replaces it. The router is read outside the lock, so the poll cycle never waits for a request.
 func (s *Service) catalogItems(ctx context.Context) ([]router.CatalogItem, error) {
 	s.cat.mu.Lock()
-	defer s.cat.mu.Unlock()
 	if s.cat.items != nil {
+		defer s.cat.mu.Unlock()
 		return s.cat.items, nil
 	}
 	now := s.now()
+	if !s.cat.tried.IsZero() && now.Sub(s.cat.tried) < catalogRetry {
+		s.cat.mu.Unlock()
+		return nil, fmt.Errorf("каталог приложений ещё не загружен с роутера, повтор через %v", catalogRetry-now.Sub(s.cat.tried).Round(time.Second))
+	}
 	s.cat.tried = now
+	s.cat.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
 	defer cancel()
 	items, err := s.r.Catalog(ctx)
 	if err != nil || len(items) == 0 {
 		return nil, fmt.Errorf("каталог приложений: %w", orEmptyCatalog(err))
 	}
-	s.cat.items, s.cat.loaded, s.cat.failing = items, now, false
-	return items, nil
+	s.cat.mu.Lock()
+	defer s.cat.mu.Unlock()
+	if s.cat.items == nil {
+		s.setCatalogLocked(items, now)
+	}
+	return s.cat.items, nil
+}
+
+// setCatalogLocked replaces the cached catalog (s.cat.mu held).
+func (s *Service) setCatalogLocked(items []router.CatalogItem, now time.Time) {
+	groups := map[int]int{}
+	for _, it := range items {
+		if it.Kind == router.KindApplication && it.GroupID > 0 {
+			groups[it.ID] = it.GroupID
+		}
+	}
+	s.cat.items, s.cat.appGroup, s.cat.loaded, s.cat.failing = items, groups, now, false
+}
+
+// groupOf returns the catalog lookup application id -> group id (0 = unknown; no catalog yet = all unknown).
+// Lock order: s.mu may be held, s.cat.mu is taken inside.
+func (s *Service) groupOf() func(app int) int {
+	s.cat.mu.Lock()
+	groups := s.cat.appGroup // replaced as a whole, never changed
+	s.cat.mu.Unlock()
+	return func(app int) int { return groups[app] }
 }
 
 // refreshCatalog keeps the catalog loaded (called from the poll cycle): the first load right after start,
@@ -398,7 +435,7 @@ func (s *Service) refreshCatalog(ctx context.Context) {
 		s.cat.failing = true
 		return
 	}
-	s.cat.items, s.cat.loaded, s.cat.failing = items, now, false
+	s.setCatalogLocked(items, now)
 }
 
 func orEmptyCatalog(err error) error {

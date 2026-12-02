@@ -67,6 +67,24 @@ type Target struct {
 	Group int `json:"group,omitempty"`
 }
 
+// FillGroups sets the missing Group of application targets from the catalog (groupOf: application id ->
+// group id, 0 = unknown) and reports whether anything changed. Older configs and hand-edited files have no
+// Group, so without this validation cannot see an application whose category is in the same rule.
+func (c *Config) FillGroups(groupOf func(app int) int) bool {
+	changed := false
+	for i := range c.Rules {
+		for j := range c.Rules[i].Targets {
+			t := &c.Rules[i].Targets[j]
+			if t.Kind == router.KindApplication && t.Group == 0 {
+				if g := groupOf(t.ID); g > 0 {
+					t.Group, changed = g, true
+				}
+			}
+		}
+	}
+	return changed
+}
+
 // RouterTarget returns the router-level identity of the target.
 func (t Target) RouterTarget() router.Target { return router.Target{Kind: t.Kind, ID: t.ID} }
 

@@ -193,7 +193,11 @@ func NewHandler(c Controller, now func() time.Time) http.Handler {
 			writeError(w, http.StatusBadRequest, "kind: application или group")
 			return
 		}
-		items, err := c.Catalog(r.Context(), r.URL.Query().Get("q"), kind, intParam(r, "limit", 30, 1, 200))
+		limit := 30 // applications: a search shows the best matches
+		if kind == router.KindGroup || r.URL.Query().Get("q") == "" {
+			limit = 200 // categories (52): all of them
+		}
+		items, err := c.Catalog(r.Context(), r.URL.Query().Get("q"), kind, intParam(r, "limit", limit, 1, 200))
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return

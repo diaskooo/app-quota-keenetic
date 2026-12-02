@@ -56,8 +56,8 @@ func TestApplyShapeCommandRemoveAndErrors(t *testing.T) {
 	if err := ApplyShapeCommand(m, UnshapeCommand("02:00:00:00:0a:01")); err != nil || len(m) != 1 {
 		t.Fatalf("remove one: %v %v", err, m)
 	}
-	if err := ApplyShapeCommand(m, UnshapeCommand("02:00:00:00:0a:01")); err == nil {
-		t.Error("removing a missing limit must fail")
+	if err := ApplyShapeCommand(m, UnshapeCommand("02:00:00:00:0a:01")); err != nil || len(m) != 1 {
+		t.Errorf("removing a missing limit is not an error on the router: %v %v", err, m)
 	}
 	if err := ApplyShapeCommand(m, "ip traffic-shape host 02:00:00:00:0a:01 rate 10"); err == nil {
 		t.Error("rate below 64 kbit/s accepted")

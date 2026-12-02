@@ -320,8 +320,11 @@ func TestQueryParamsAreClamped(t *testing.T) {
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" || f.catQ != "you" || f.catLimit != 200 {
 		t.Errorf("catalog: code=%d body=%s q=%q limit=%d", rec.Code, rec.Body, f.catQ, f.catLimit)
 	}
-	if rec := do(h, http.MethodGet, "/api/catalog?kind=group", "", false); rec.Code != http.StatusOK || f.catKind != router.KindGroup {
-		t.Errorf("catalog kind=group: code=%d kind=%q", rec.Code, f.catKind)
+	if rec := do(h, http.MethodGet, "/api/catalog?kind=group", "", false); rec.Code != http.StatusOK || f.catKind != router.KindGroup || f.catLimit != 200 {
+		t.Errorf("catalog kind=group: code=%d kind=%q limit=%d (all categories by default)", rec.Code, f.catKind, f.catLimit)
+	}
+	if do(h, http.MethodGet, "/api/catalog?q=you&kind=application", "", false); f.catLimit != 30 {
+		t.Errorf("application search: limit=%d, want 30", f.catLimit)
 	}
 	if rec := do(h, http.MethodGet, "/api/catalog?kind=app", "", false); rec.Code != http.StatusBadRequest {
 		t.Errorf("catalog kind=app: code=%d, want 400", rec.Code)

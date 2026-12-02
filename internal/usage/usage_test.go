@@ -242,6 +242,35 @@ func TestObserveBootResetsWatermarksOnlyOnReboot(t *testing.T) {
 	}
 }
 
+func TestObserveBootClockStepKeepsWatermarks(t *testing.T) {
+	// a step forward longer than the uptime looks like a reboot after a long stop (both: the router "booted" after
+	// the last observation); counting starts only after NTP sync, so such steps are not expected
+	for _, step := range []int64{600, -600, -3 * 3600} {
+		l := NewLedger()
+		l.ObserveBoot(boot+1000, 1000)
+		l.Ingest(in(mac1, 1000, series(mac1, yt, 900, 4_000_000)))
+		bytes := l.UsedBytes("youtube", 0, minuteAt(1_000_000))
+		// 60 s later the wall clock is stepped (NTP): the boot estimate moves, the uptime does not go back
+		if l.ObserveBoot(boot+1060+step, 1060) {
+			t.Errorf("step %d: clock step reported as reboot", step)
+		}
+		// the same rrd answer again must not be counted twice
+		l.Ingest(in(mac1, 1060, series(mac1, yt, 900, 4_000_000)))
+		if got := l.UsedBytes("youtube", 0, minuteAt(1_000_000)); got != bytes {
+			t.Errorf("step %d: bytes %d after the step, want %d", step, got, bytes)
+		}
+	}
+}
+
+func TestObserveBootRebootAfterLongStop(t *testing.T) {
+	// the service was stopped, the router rebooted and ran longer than before: still a reboot
+	l := NewLedger()
+	l.ObserveBoot(boot+1000, 1000)
+	if !l.ObserveBoot(boot+100_000, 5000) {
+		t.Error("reboot not detected")
+	}
+}
+
 func TestPruneAndJSONRoundTrip(t *testing.T) {
 	l := NewLedger()
 	l.Ingest(in(mac1, 700, series(mac1, yt, 600, 4_000_000, 4_000_000, 4_000_000)))

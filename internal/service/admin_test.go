@@ -249,8 +249,47 @@ func TestCatalogLoadsOnDemandBeforeTheFirstCycle(t *testing.T) {
 	}
 	h.r.catalogErr = nil
 	h.r.catalog = []router.CatalogItem{{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"}}
+	// requests do not hammer the router: the next attempt waits catalogRetry like the poll cycle's
+	calls := h.r.catalogCalls
+	if _, err := h.svc.Catalog(context.Background(), "", "", 0); err == nil || h.r.catalogCalls != calls {
+		t.Fatalf("retried at once: %v, %d router calls", err, h.r.catalogCalls-calls)
+	}
+	h.now = h.now.Add(catalogRetry)
 	if got, err := h.svc.Catalog(context.Background(), "", "", 0); err != nil || len(got) != 1 {
 		t.Fatalf("second try: %v, %v", got, err)
+	}
+}
+
+func TestOldAppTargetUnderItsCategoryCountedOnce(t *testing.T) {
+	// a config from before "group" existed: YouTube and its category Streaming in one rule
+	c := testConfig(t, tablet)
+	c.Rules[0].Targets = append(c.Rules[0].Targets, store.Target{Kind: router.KindGroup, ID: 2056, Short: "streaming"})
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, tue.Add(10*time.Hour), c, nil)
+	app := c.Rules[0].Targets[0]
+	h.r.catalog = []router.CatalogItem{
+		{Kind: router.KindGroup, ID: 2056, Short: "streaming", Long: "Streaming"},
+		{Kind: router.KindApplication, ID: app.ID, Short: app.Short, Long: "YouTube", GroupID: 2056},
+	}
+	h.svc.refreshCatalog(context.Background())
+	// no watermark yet: every counted target is queried
+	qs, _ := h.svc.buildQueriesLocked(h.now, router.State{Uptime: 3600})
+	if len(qs) != 1 || qs[0].Target != (router.Target{Kind: router.KindGroup, ID: 2056}) {
+		t.Errorf("queries %+v, want only the category", qs)
+	}
+	// the page gets the group and saving such a pair is rejected
+	cfg, rev := h.svc.Config()
+	if cfg.Rules[0].Targets[0].Group != 2056 {
+		t.Errorf("group not filled: %+v", cfg.Rules[0].Targets[0])
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.UpdateConfig(raw, rev); err == nil || !strings.Contains(err.Error(), "уже входит в выбранную категорию") {
+		t.Errorf("pair saved: %v", err)
 	}
 }
 

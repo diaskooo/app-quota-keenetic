@@ -109,11 +109,8 @@ func ApplyShapeCommand(shapes map[string]Shape, cmd string) error {
 			clear(shapes)
 			return nil
 		}
-		mac := strings.ToLower(f[3])
-		if _, ok := shapes[mac]; !ok {
-			return fmt.Errorf("no traffic shape for host %s", mac)
-		}
-		delete(shapes, mac)
+		// a host without a limit is not an error on the router either ("No rate limit exists for host", check П1)
+		delete(shapes, strings.ToLower(f[3]))
 		return nil
 	}
 	mac, s, ok := parseShape(f)

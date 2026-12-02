@@ -119,6 +119,16 @@ func TestFastPollBeforeTrafficLimitRunsOut(t *testing.T) {
 	if d := h.svc.runCycle(ctx); d != regular {
 		t.Errorf("blocked rule needs no fast poll: %v", d)
 	}
+	// lifted for the rest of the day: the traffic goes on, but there is nothing to watch closely
+	if err := h.svc.UnblockToday("youtube"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		h.now = h.now.Add(time.Minute)
+		if d := h.svc.runCycle(ctx); d != regular {
+			t.Errorf("unblocked for today, cycle %d: poll %v", i, d)
+		}
+	}
 }
 
 func TestNeedFastPoll(t *testing.T) {

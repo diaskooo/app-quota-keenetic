@@ -77,16 +77,13 @@ func TestQoSScheduleLowersAndPutsBack(t *testing.T) {
 	if !qosStatus(t, h.svc).Active {
 		t.Errorf("status: %+v", qosStatus(t, h.svc))
 	}
-	// saved before the commands (still pending on disk until the next state save), settled in memory
+	// saved as pending before the commands and saved again once they succeeded
 	st, err := store.LoadState(h.paths.State)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := st.QoS; l == nil || !slices.Equal(l.Set, ownerStreamingLast) || !slices.Equal(l.Orig, ownerOrder) {
+	if l := st.QoS; l == nil || l.Pending || !slices.Equal(l.Set, ownerStreamingLast) || !slices.Equal(l.Orig, ownerOrder) {
 		t.Errorf("lease on disk: %+v", l)
-	}
-	if l := h.svc.st.QoS; l == nil || l.Pending {
-		t.Errorf("lease: %+v", l)
 	}
 
 	execs := len(h.r.execs)
@@ -174,4 +171,41 @@ func TestQoSDryRunOnlyReports(t *testing.T) {
 	if p := m["streaming"]; p != 7 || h.svc.st.QoS != nil {
 		t.Errorf("pending %q gives %v, lease %+v", st.Pending, m, h.svc.st.QoS)
 	}
+}
+
+func TestQoSSamePriorityTwoEntriesAdjacent(t *testing.T) {
+	c := qosConfig(t)
+	c.QoS = append(c.QoS, store.QoSEntry{Category: "filetransfering", Priority: 7, Enabled: true,
+		Windows: []store.Window{{Days: []string{"tue"}, From: "00:00", To: "24:00"}}})
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessMode(t, ModeRun, tue.Add(10*time.Hour), c, map[string]func(time.Time) bool{})
+	h.step(t, 0)
+	got := map[string]int{}
+	for _, q := range h.svc.Status().QoS {
+		got[q.Category] = q.Actual
+		if q.Actual != router.QoSPriority(h.r.qos, q.Category) {
+			t.Errorf("%s: status %d, router %d", q.Category, q.Actual, router.QoSPriority(h.r.qos, q.Category))
+		}
+	}
+	if got["streaming"]+got["filetransfering"] != 13 {
+		t.Errorf("two groupsets of priority 7 must take 6 and 7: %v", got)
+	}
+}
+
+func TestQoSOwnerMovesAnotherGroupsetDuringWindow(t *testing.T) {
+	h := newQoSHarness(t, ModeRun, tue.Add(10*time.Hour), ownerOrder)
+	h.step(t, 0)
+	// the owner puts gaming first: the router swaps it with calling; streaming stays last
+	if err := router.ApplyQoSCommand(h.r.qos, router.QoSCommand("gaming", 1)); err != nil {
+		t.Fatal(err)
+	}
+	h.step(t, 5*time.Minute)
+	if p := router.QoSPriority(h.r.qos, "streaming"); p != 7 {
+		t.Fatalf("in the window: %v", h.r.qos)
+	}
+	h.runUntil(t, tue.Add(18*time.Hour+5*time.Minute), 30*time.Minute)
+	// the owner's edit stays, streaming is back on its own place
+	checkOrder(t, h, []string{"gaming", "calling", "work", "streaming", "surfing", "other", "filetransfering"}, "after the window")
 }

@@ -86,7 +86,11 @@ const RebootTolerance = 120 // seconds
 // host, traffic per rule (sum over the hosts) and per host, plus per (rule, host) watermarks of the last
 // processed rrd bucket.
 type Ledger struct {
-	BootEpoch  int64                           `json:"boot_epoch"`
+	BootEpoch int64 `json:"boot_epoch"`
+	// Uptime and SeenEpoch are the router uptime and wall time of the last observation: they tell a reboot
+	// from a step of the wall clock (NTP, manual setting), which moves the boot estimate as well.
+	Uptime     float64                         `json:"uptime,omitempty"`
+	SeenEpoch  int64                           `json:"seen_epoch,omitempty"`
 	Watermarks map[string]float64              `json:"watermarks"` // key: rule + "|" + mac -> bucket uptime
 	Rule       map[string]MinuteSet            `json:"rule_minutes"`
 	Host       map[string]map[string]MinuteSet `json:"host_minutes"` // rule -> mac -> minutes
@@ -121,16 +125,23 @@ func (l *Ledger) init() {
 
 func wmKey(rule, mac string) string { return rule + "|" + mac }
 
-// ObserveBoot records the router boot time (now - uptime). If it moved by more than RebootTolerance,
-// the router rebooted: rrd history and its uptime stamps start over, so all watermarks are dropped.
+// ObserveBoot records the router boot time (now - uptime). If the router rebooted, rrd history and its uptime
+// stamps start over, so all watermarks are dropped. A reboot is when the boot time moved by more than
+// RebootTolerance and either the uptime went back or the router booted after the last observation; otherwise
+// the wall clock was stepped, the uptime stamps stay valid and the watermarks are kept (dropping them would
+// count the last hour's traffic once more).
 func (l *Ledger) ObserveBoot(nowEpoch int64, uptime float64) (rebooted bool) {
 	l.init()
 	boot := nowEpoch - int64(uptime)
+	defer func() { l.Uptime, l.SeenEpoch = uptime, nowEpoch }()
 	if l.BootEpoch != 0 && abs64(boot-l.BootEpoch) <= RebootTolerance {
 		return false
 	}
 	first := l.BootEpoch == 0
 	l.BootEpoch = boot
+	if !first && uptime >= l.Uptime && boot <= l.SeenEpoch {
+		return false // clock step
+	}
 	l.Watermarks = map[string]float64{}
 	return !first
 }

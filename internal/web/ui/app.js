@@ -203,7 +203,7 @@ function viewToday() {
   if (qos.length) {
     out.push(h('div', { class: 'card' },
       h('div', { class: 'row between' }, h('div', { class: 'title' }, 'Приоритеты приложений'), h('span', { class: 'chip status warn' }, 'по расписанию')),
-      h('ul', { class: 'hosts' }, qos.map(q => h('li', {}, h('span', {}, (QOS_CAT[q.category] || [q.category])[0]), h('span', {}, qosPrio(q.priority))))),
+      h('ul', { class: 'hosts' }, qos.map(q => h('li', {}, h('span', {}, (QOS_CAT[q.category] || [q.category])[0]), h('span', {}, qosPrio(q.actual || q.priority))))),
       h('div', { class: 'muted' }, 'Для всей сети, пока идёт интервал; потом вернётся прежний порядок групп. Скорость не ограничивается: приоритет решает, кого роутер обслуживает первым, когда канал загружен.')));
   }
   out.push(...strangers());
@@ -250,7 +250,7 @@ function ruleCard(r) {
 
   const rule = r.id, base = `/api/rules/${encodeURIComponent(rule)}`;
   const bonus = m => action(base + '/bonus', { minutes: m }, `Добавлено ${fmtMin(m)}`);
-  const bonusMB = mb => action(base + '/bonus', { mb }, `Добавлено ${fmtBytes(mb * MIB)}`);
+  const bonusMB = mb => action(base + '/bonus', { mb }, `Добавлено ${fmtMB(mb)}`);
   const acts = [
     r.has_time_limit ? [
       h('button', { class: 'btn', onclick: () => bonus(15) }, '+15 мин'),
@@ -334,9 +334,10 @@ function windowsText(ws) {
 function limitsText(r) {
   const parts = [];
   if (r.limit_min) parts.push(`Лимит: будни ${fmtMin(r.limit_min.weekday)}, выходные ${fmtMin(r.limit_min.weekend)}`);
-  if (r.limit_mb) parts.push(`Трафик: будни ${fmtBytes(r.limit_mb.weekday * MIB)}, выходные ${fmtBytes(r.limit_mb.weekend * MIB)}`);
+  if (r.limit_mb) parts.push(`Трафик: будни ${fmtMB(r.limit_mb.weekday)}, выходные ${fmtMB(r.limit_mb.weekend)}`);
   if (r.action === 'throttle' && r.throttle_kbps) {
-    parts.push(!parts.length && !(r.windows || []).length ? `Замедление постоянно: ${throttleText(r.throttle_kbps)}` : `Затем замедлить до ${throttleText(r.throttle_kbps)}`);
+    const t = throttleText(r.throttle_kbps);
+    parts.push(parts.length ? `Затем замедлить до ${t}` : (r.windows || []).length ? `Вне интервалов замедлить до ${t}` : `Замедление постоянно: ${t}`);
   }
   return parts.length ? parts.join(' · ') : 'Без лимитов';
 }
@@ -550,8 +551,9 @@ function viewRuleEditor() {
       d.limit_min || d.limit_mb ? h('div', { class: 'muted' }, (throttle ? 'Замедление включается' : 'Доступ закрывается') + ', когда исчерпан любой из лимитов. Трафик считается вместе: загрузка и отдача.')
         : h('div', { class: 'muted' }, throttle ? 'Без лимитов устройства замедлены вне интервалов ниже, а без интервалов — постоянно.' : 'Без лимитов правило ограничивает только время суток (интервалы ниже).'),
       actionBlock,
-      h('label', { class: 'field' }, 'Когда разрешено пользоваться'),
-      d.windows.length ? null : h('div', { class: 'muted' }, 'Весь день (в пределах лимита).'),
+      h('label', { class: 'field' }, throttle ? 'Когда без замедления' : 'Когда разрешено пользоваться'),
+      d.windows.length ? null : h('div', { class: 'muted' }, !throttle ? 'Весь день (в пределах лимита).'
+        : d.limit_min || d.limit_mb ? 'Весь день — пока не исчерпан лимит.' : 'Интервалов нет — устройства замедлены постоянно.'),
       windowsEditor(d.windows, { days: DAYS.map(x => x[0]), from: '07:00', to: '22:00' }),
       h('details', {}, h('summary', { class: 'muted' }, 'Дополнительно'),
         h('label', { class: 'field' }, 'Порог активной минуты, КБ (пусто — общий из настроек)'),
@@ -830,6 +832,9 @@ function assignSlots(series) {
 }
 function seriesColor(key) { return key === 'other' ? 'var(--c-other)' : `var(--c${(TR.slots[key] % TR_SLOTS) + 1})`; }
 
+// fmtMB: a limit in MB as entered ("2 ГБ", "1536 МБ").
+function fmtMB(mb) { return mb % 1024 === 0 ? `${mb / 1024} ГБ` : `${mb} МБ`; }
+
 function fmtBytes(n) {
   const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
   let i = 0;
@@ -1073,10 +1078,14 @@ function qosCard() {
   const list = S.cfg.qos || [];
   const d = S.qosDraft;
   const used = new Set(list.map(q => q.category));
-  const save = async (mutate, msg) => {
+  // fromEditor: the save of the open editor (its errors are shown there and it closes on success); a switch or
+  // a removal leaves the editor of another entry as it is.
+  const save = async (mutate, msg, fromEditor) => {
     const err = await saveConfig(cc => { cc.qos = cc.qos || []; mutate(cc.qos); if (!cc.qos.length) delete cc.qos; }, msg);
-    if (err) { if (S.qosDraft) { S.qosDraft.err = err; render(); } else toast(err, true); return; }
-    S.qosDraft = null; render();
+    if (err && fromEditor && S.qosDraft) { S.qosDraft.err = err; render(); return; }
+    if (err) toast(err, true); // render() puts a switch back to the saved state
+    else if (fromEditor) S.qosDraft = null;
+    render();
   };
   let editor = null;
   if (d) {
@@ -1085,7 +1094,9 @@ function qosCard() {
       h('label', { class: 'field' }, 'Группа приложений'),
       h('select', { onchange: e => { d.category = e.target.value; render(); } }, cats.map(c => h('option', { value: c, selected: c === d.category ? 'selected' : null }, QOS_CAT[c][0]))),
       h('label', { class: 'field' }, 'Приоритет в эти часы'),
-      h('select', { onchange: e => { d.priority = +e.target.value; } }, [1, 2, 3, 4, 5, 6, 7].map(p => h('option', { value: p, selected: p === d.priority ? 'selected' : null }, qosPrio(p)))),
+      h('select', { onchange: e => { d.priority = +e.target.value; render(); } }, [1, 2, 3, 4, 5, 6, 7].map(p => h('option', { value: p, selected: p === d.priority ? 'selected' : null }, qosPrio(p)))),
+      ...list.filter(x => x.category !== d.was && x.category !== d.category && x.priority === d.priority).map(x => h('div', { class: 'muted' },
+        `У группы «${(QOS_CAT[x.category] || [x.category])[0]}» тот же приоритет: если интервалы совпадут, группы встанут на соседние места.`)),
       h('div', { class: 'muted' }, `По умолчанию у группы — ${qosPrio(QOS_CAT[d.category][1])}. Приоритеты — это порядок групп: группа встаёт на это место, остальные сдвигаются, сохраняя свой порядок. Вне интервалов действует порядок, заданный в веб-интерфейсе роутера.`),
       h('label', { class: 'field' }, 'Когда'),
       windowsEditor(d.windows, { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '09:00', to: '18:00' }),
@@ -1094,7 +1105,7 @@ function qosCard() {
         h('button', {
           class: 'btn primary', onclick: () => {
             const e = { category: d.category, priority: d.priority, enabled: d.enabled, windows: d.windows };
-            save(q => { const i = q.findIndex(x => x.category === d.was); if (i >= 0) q[i] = e; else q.push(e); }, 'Приоритет сохранён');
+            save(q => { const i = q.findIndex(x => x.category === d.was); if (i >= 0) q[i] = e; else q.push(e); }, 'Приоритет сохранён', true);
           },
         }, 'Сохранить'),
         h('button', { class: 'btn', onclick: () => { S.qosDraft = null; render(); } }, 'Отмена')));

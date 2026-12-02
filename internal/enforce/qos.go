@@ -1,6 +1,7 @@
 package enforce
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/diaskooo/app-quota-keenetic/internal/router"
@@ -15,44 +16,64 @@ import (
 // each wanted groupset is moved to its place and the others keep their relative order (moving streaming to 7
 // lifts work, surfing, other and filetransfering by one instead of swapping filetransfering up to 3).
 // Ownership works as in PlanShapes: if the router no longer holds appquota's order and the lease is not
-// pending, the owner changed it meanwhile, and that order is what gets put back.
+// pending, the owner changed it meanwhile. The owner's edit is kept, and the groupsets appquota placed that the
+// owner did not move go back to their original places: that order is what gets put back later.
 func PlanQoS(cur map[string]int, want map[string]int, lease *store.QoSLease) ([]string, *store.QoSLease) {
 	c := router.QoSOrder(cur)
 	orig := c
-	owned := lease != nil && validOrder(lease.Orig) && (lease.Pending || slices.Equal(c, lease.Set))
-	if owned {
+	valid := lease != nil && validOrder(lease.Orig) && validOrder(lease.Set)
+	owned := valid && (lease.Pending || slices.Equal(c, lease.Set))
+	switch {
+	case owned:
 		orig = lease.Orig
+	case valid:
+		orig = ownerEdit(c, lease)
 	}
 	target := placeQoS(orig, want)
 	if slices.Equal(target, orig) {
-		if owned {
-			return reorder(c, orig), nil
-		}
-		return nil, nil
+		return reorder(c, orig), nil // nothing wanted: put back (orig differs from c only under a lease)
 	}
-	return reorder(c, target), &store.QoSLease{Set: target, Orig: slices.Clone(orig)}
+	placed := slices.Sorted(maps.Keys(want))
+	return reorder(c, target), &store.QoSLease{Set: target, Orig: slices.Clone(orig), Placed: placed}
 }
 
-// placeQoS moves each wanted groupset to its priority, the others keep their order. Wants are placed from the
-// highest priority down, so two wants of the same priority are resolved the same way every time.
-func placeQoS(order []string, want map[string]int) []string {
-	out := slices.Clone(order)
-	cats := make([]string, 0, len(want))
-	for cat := range want {
-		if slices.Contains(out, cat) {
-			cats = append(cats, cat)
+// ownerEdit is the owner's order after they changed appquota's order c: groupsets appquota placed and the owner
+// left where appquota put them go back to their places in the original order; the rest is the owner's.
+func ownerEdit(c []string, lease *store.QoSLease) []string {
+	var back []string
+	for _, g := range lease.Placed {
+		if i := slices.Index(c, g); i >= 0 && i == slices.Index(lease.Set, g) {
+			back = append(back, g)
 		}
 	}
-	slices.SortFunc(cats, func(a, b string) int {
-		if want[a] != want[b] {
-			return want[a] - want[b]
+	if len(back) == 0 {
+		return c
+	}
+	pos := map[string]int{}
+	for _, g := range back {
+		pos[g] = slices.Index(lease.Orig, g) + 1
+	}
+	return placeQoS(c, pos)
+}
+
+// placeQoS moves each wanted groupset to its priority, the others keep their order. All wanted groupsets are
+// taken out first and put in from the top, so each lands on its priority whatever was moved before it; two of
+// the same priority take adjacent places (the one higher in the order first).
+func placeQoS(order []string, want map[string]int) []string {
+	var cats []string
+	rest := make([]string, 0, len(order))
+	for _, g := range order {
+		if _, ok := want[g]; ok {
+			cats = append(cats, g)
+		} else {
+			rest = append(rest, g)
 		}
-		return slices.Index(order, a) - slices.Index(order, b)
-	})
-	for _, cat := range cats {
-		p := min(max(want[cat], router.QoSTop), len(out)) - 1
-		i := slices.Index(out, cat)
-		out = slices.Insert(slices.Delete(out, i, i+1), p, cat)
+	}
+	slices.SortStableFunc(cats, func(a, b string) int { return want[a] - want[b] })
+	out := rest
+	for _, g := range cats {
+		p := min(max(want[g], router.QoSTop), len(out)+1) - 1
+		out = slices.Insert(out, p, g)
 	}
 	return out
 }

@@ -59,7 +59,7 @@ func TestThrottleAfterLimitAndOwnLimitPutBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := st.Shapes[phone]; l.Set != slow || l.Orig == nil || *l.Orig != own[phone] {
+	if l := st.Shapes[phone]; l.Pending || l.Set != slow || l.Orig == nil || *l.Orig != own[phone] {
 		t.Errorf("saved lease of the phone: %+v", l)
 	}
 
@@ -127,18 +127,37 @@ func TestThrottleLeaseSurvivesCrash(t *testing.T) {
 	}
 }
 
+func TestThrottleOwnerStricterEditSurvivesCrash(t *testing.T) {
+	own := map[string]router.Shape{phone: {Rate: 20000}}
+	h := newThrottleHarness(t, own)
+	for h.r.shapes[phone] == own[phone] && h.now.Before(tue.Add(12*time.Hour)) {
+		h.step(t, time.Minute) // up to the cycle that sets the limit: its lease was saved as pending
+	}
+	// right after, the owner sets a stricter limit than appquota's: it wins, the lease is dropped
+	stricter := router.Shape{Rate: 512}
+	h.r.shapes[phone] = stricter
+	h.step(t, time.Minute)
+	// crash without Save() right after: the state on disk must not hold the old lease any more
+	h.svc = h.newService(t, throttleConfig(t, tablet, phone), ModeRun)
+	h.step(t, time.Minute)
+	h.runUntil(t, tue.Add(24*time.Hour+10*time.Minute), 30*time.Minute)
+	if h.r.shapes[phone] != stricter {
+		t.Errorf("phone = %+v, want the owner's edit %+v", h.r.shapes[phone], stricter)
+	}
+}
+
 func TestThrottleFailedCommandIsRetried(t *testing.T) {
 	own := map[string]router.Shape{phone: {Rate: 20000}}
 	h := newThrottleHarness(t, own)
 	set := (router.Shape{Rate: 1024}).Command(phone)
-	h.r.failExec[set] = true // "no …" goes through, setting the new limit fails
+	h.r.failExec[set] = true // setting the new limit fails
 	h.runUntil(t, tue.Add(11*time.Hour), 5*time.Minute)
 	st := h.svc.Status()
 	if st.EnforceError == "" {
 		t.Fatal("failure not reported")
 	}
-	if _, ok := h.r.shapes[phone]; ok {
-		t.Fatalf("precondition: the phone's limit was removed, got %+v", h.r.shapes[phone])
+	if h.r.shapes[phone] != own[phone] {
+		t.Fatalf("a failed change must leave the old limit, never none: %+v", h.r.shapes[phone])
 	}
 	if l := h.svc.st.Shapes[phone]; !l.Pending || l.Orig == nil || *l.Orig != own[phone] {
 		t.Fatalf("lease: %+v", l)

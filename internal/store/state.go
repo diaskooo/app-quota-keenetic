@@ -38,8 +38,10 @@ type State struct {
 
 // QoSLease is the IntelliQoS order (groupsets, first served first) appquota set and the owner's order.
 type QoSLease struct {
-	Set     []string `json:"set"`
-	Orig    []string `json:"orig"`
+	Set  []string `json:"set"`
+	Orig []string `json:"orig"`
+	// Placed are the groupsets appquota moved (the schedule's); the others only shifted.
+	Placed  []string `json:"placed,omitempty"`
 	Pending bool     `json:"pending,omitempty"` // as in ShapeLease
 }
 
@@ -48,7 +50,7 @@ func (l *QoSLease) Clone() *QoSLease {
 	if l == nil {
 		return nil
 	}
-	return &QoSLease{Set: slices.Clone(l.Set), Orig: slices.Clone(l.Orig), Pending: l.Pending}
+	return &QoSLease{Set: slices.Clone(l.Set), Orig: slices.Clone(l.Orig), Placed: slices.Clone(l.Placed), Pending: l.Pending}
 }
 
 // Equal compares two leases (nil = none).
@@ -56,7 +58,7 @@ func (l *QoSLease) Equal(o *QoSLease) bool {
 	if l == nil || o == nil {
 		return l == o
 	}
-	return l.Pending == o.Pending && slices.Equal(l.Set, o.Set) && slices.Equal(l.Orig, o.Orig)
+	return l.Pending == o.Pending && slices.Equal(l.Set, o.Set) && slices.Equal(l.Orig, o.Orig) && slices.Equal(l.Placed, o.Placed)
 }
 
 // ShapeLease is a speed limit appquota set on a host and what to put back when it is lifted.
