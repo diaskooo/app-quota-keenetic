@@ -42,6 +42,14 @@ type simRouter struct {
 	catalog      []router.CatalogItem
 	catalogCalls int
 	authErr      error
+	tags         map[string][]string // nil = "parent" has web access
+}
+
+func (r *simRouter) UserTags(ctx context.Context, login string) ([]string, error) {
+	if r.tags == nil {
+		return []string{"cli", "http"}, nil
+	}
+	return r.tags[login], nil
 }
 
 func (r *simRouter) Authenticate(ctx context.Context, login, password string) error {

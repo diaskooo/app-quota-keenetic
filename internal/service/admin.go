@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -404,20 +405,37 @@ func (s *Service) History(days int) (History, error) {
 	return History{Days: h, Today: today}, nil
 }
 
-// Login checks a Keenetic user's password on the router (router.ErrBadCredentials when it is wrong).
-// The service does not keep passwords; web sessions are issued by the HTTP layer.
+// ErrNoWebAccess means the password is right, but the Keenetic user may not use the router's web interface
+// (no "http" tag) — and so may not manage quotas either: an account made for VPN or file access must not lift limits.
+var ErrNoWebAccess = errors.New("у этого пользователя нет доступа к веб-интерфейсу роутера")
+
+// webAccessTag is the Keenetic user tag that grants the router's web interface.
+const webAccessTag = "http"
+
+// Login checks a Keenetic user's password on the router (router.ErrBadCredentials when it is wrong) and that
+// the user has access to the router's web interface (ErrNoWebAccess). The service does not keep passwords;
+// web sessions are issued by the HTTP layer.
 func (s *Service) Login(ctx context.Context, login, password string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	err := s.r.Authenticate(ctx, login, password)
 	switch {
-	case err == nil:
-		s.log.Printf("вход в веб-интерфейс: %s", login)
 	case errors.Is(err, router.ErrBadCredentials):
 		s.log.Printf("неудачная попытка входа: %q", login)
-	default:
+		return err
+	case err != nil:
 		s.log.Printf("вход: проверка пароля на роутере: %v", err)
 		return fmt.Errorf("проверка пароля на роутере: %w", err)
 	}
-	return err
+	tags, err := s.r.UserTags(ctx, login)
+	if err != nil {
+		s.log.Printf("вход: права пользователя %q: %v", login, err)
+		return fmt.Errorf("права пользователя на роутере: %w", err)
+	}
+	if !slices.Contains(tags, webAccessTag) {
+		s.log.Printf("вход отклонён: у пользователя %q нет доступа к веб-интерфейсу роутера (тег %s)", login, webAccessTag)
+		return ErrNoWebAccess
+	}
+	s.log.Printf("вход в веб-интерфейс: %s", login)
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,16 @@ func login(h http.Handler, user, password string) (*httptest.ResponseRecorder, *
 		}
 	}
 	return rec, nil
+}
+
+// loginFrom signs in from a given client address.
+func loginFrom(h http.Handler, addr, user, password string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"login":"`+user+`","password":"`+password+`"}`))
+	req.RemoteAddr = addr
+	req.Header.Set(RequestHeader, "1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
 }
 
 // withCookie sends every request with the cookie.
@@ -174,5 +185,68 @@ func TestLoginLockoutAfterWrongPasswords(t *testing.T) {
 	clk.t = clk.t.Add(lockoutPeriod)
 	if rec, cookie := login(h, "parent", "s3cret"); rec.Code != http.StatusOK || cookie == nil {
 		t.Errorf("after lockout: code = %d", rec.Code)
+	}
+}
+
+func TestLockoutIsPerClient(t *testing.T) {
+	clk := &clock{testNow()}
+	h := NewHandler(&fakeCtl{st: healthy()}, clk.now)
+	const kid, parent, proxy = "192.168.1.50:5000", "192.168.1.20:6000", "127.0.0.1:40000"
+	for range maxFailures {
+		loginFrom(h, kid, "parent", "guess")
+	}
+	if rec := loginFrom(h, kid, "parent", "s3cret"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("guessing device: code = %d, want 429", rec.Code)
+	}
+	// another device and the KeenDNS proxy are not locked out by it
+	for _, addr := range []string{parent, proxy} {
+		if rec := loginFrom(h, addr, "parent", "s3cret"); rec.Code != http.StatusOK {
+			t.Errorf("%s: code = %d, want 200", addr, rec.Code)
+		}
+	}
+	// misses spread over time do not add up
+	for range maxFailures - 1 {
+		loginFrom(h, parent, "parent", "typo")
+	}
+	clk.t = clk.t.Add(lockoutPeriod)
+	loginFrom(h, parent, "parent", "typo")
+	if rec := loginFrom(h, parent, "parent", "s3cret"); rec.Code != http.StatusOK {
+		t.Errorf("after old misses: code = %d, want 200", rec.Code)
+	}
+}
+
+func TestLoginWithoutWebAccess(t *testing.T) {
+	h := NewHandler(&fakeCtl{st: healthy()}, testNow)
+	for i := range maxFailures + 1 {
+		rec, cookie := login(h, "vpn-user", "s3cret")
+		if rec.Code != http.StatusForbidden || cookie != nil {
+			t.Fatalf("attempt %d: code = %d, cookie = %v, want 403 without a session", i, rec.Code, cookie)
+		}
+	}
+	// a right password without web access is not a guess: sign-in is not paused
+	if rec, _ := login(h, "parent", "s3cret"); rec.Code != http.StatusOK {
+		t.Errorf("admin after refused accounts: code = %d, want 200", rec.Code)
+	}
+}
+
+func TestFailureCountersAreBounded(t *testing.T) {
+	clk := &clock{testNow()}
+	s := newSessions(clk.now)
+	for i := range maxClients + 10 {
+		s.failed("10.0." + strconv.Itoa(i/250) + "." + strconv.Itoa(i%250))
+	}
+	if n := len(s.fails); n > maxClients {
+		t.Errorf("failure counters = %d, want at most %d", n, maxClients)
+	}
+	// a locked-out client keeps its lock while fresh addresses come and go
+	for range maxFailures {
+		s.failed("192.168.1.50")
+	}
+	clk.t = clk.t.Add(time.Minute)
+	for i := range maxClients {
+		s.failed("10.1.0." + strconv.Itoa(i))
+	}
+	if s.locked("192.168.1.50") <= 0 {
+		t.Error("lock of 192.168.1.50 was dropped to make room")
 	}
 }

@@ -30,8 +30,9 @@ type Fake struct {
 	CatalogErr   error
 	CatalogCalls int
 
-	Users   map[string]string // login -> password for Authenticate
-	AuthErr error             // router unreachable during Authenticate
+	Users   map[string]string   // login -> password for Authenticate
+	Tags    map[string][]string // login -> access tags for UserTags
+	AuthErr error               // router unreachable during Authenticate / UserTags
 }
 
 // NewFake returns an empty fake.
@@ -132,6 +133,16 @@ func (f *Fake) Authenticate(ctx context.Context, login, password string) error {
 		return ErrBadCredentials
 	}
 	return nil
+}
+
+// UserTags implements Router.
+func (f *Fake) UserTags(ctx context.Context, login string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.AuthErr != nil {
+		return nil, f.AuthErr
+	}
+	return append([]string(nil), f.Tags[login]...), nil
 }
 
 // Clone returns a deep copy.

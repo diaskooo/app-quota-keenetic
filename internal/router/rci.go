@@ -265,6 +265,39 @@ func parseRunningConfig(raw json.RawMessage) ([]string, error) {
 	return rc.Show.RunningConfig.Message, nil
 }
 
+// UserTags implements Router: the "tag" lines of the user's block in running-config.
+func (c *RCI) UserTags(ctx context.Context, login string) ([]string, error) {
+	ans, err := c.do(ctx, []any{show(nil, "running-config")})
+	if err != nil {
+		return nil, err
+	}
+	lines, err := parseRunningConfig(ans[0])
+	if err != nil {
+		return nil, err
+	}
+	return userTags(lines, login), nil
+}
+
+// userTags finds "user <login>" and collects the "tag X" lines indented under it.
+func userTags(lines []string, login string) []string {
+	var tags []string
+	in := false
+	for _, line := range lines {
+		indented := strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
+		switch {
+		case !indented && strings.TrimSpace(line) == "user "+login:
+			in, tags = true, []string{}
+		case in && indented:
+			if f := strings.Fields(line); len(f) == 2 && f[0] == "tag" {
+				tags = append(tags, f[1])
+			}
+		case in:
+			return tags
+		}
+	}
+	return tags
+}
+
 func hasLine(lines []string, want string) bool {
 	for _, line := range lines {
 		if strings.TrimSpace(line) == want {

@@ -85,4 +85,7 @@ type Router interface {
 	Catalog(ctx context.Context) ([]CatalogItem, error)
 	// Authenticate checks the login and password of a Keenetic user; ErrBadCredentials when they are wrong.
 	Authenticate(ctx context.Context, login, password string) error
+	// UserTags lists the access tags of a Keenetic user ("http" = web interface, "cli", ...); nil when there is
+	// no such user in the configuration.
+	UserTags(ctx context.Context, login string) ([]string, error)
 }

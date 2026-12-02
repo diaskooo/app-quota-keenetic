@@ -224,6 +224,12 @@ func TestLoginChecksPasswordOnRouter(t *testing.T) {
 	if err := h.svc.Login(context.Background(), "parent", "wrong"); !errors.Is(err, router.ErrBadCredentials) {
 		t.Errorf("wrong password: err = %v", err)
 	}
+	// the right password of an account without the router's web interface (made for VPN, files, ...)
+	h.r.tags = map[string][]string{"parent": {"vpn", "cifs"}}
+	if err := h.svc.Login(context.Background(), "parent", "s3cret"); !errors.Is(err, ErrNoWebAccess) {
+		t.Errorf("no http tag: err = %v, want ErrNoWebAccess", err)
+	}
+	h.r.tags = nil
 	h.r.authErr = errors.New("connection refused")
 	err := h.svc.Login(context.Background(), "parent", "s3cret")
 	if err == nil || errors.Is(err, router.ErrBadCredentials) || !strings.Contains(err.Error(), "connection refused") {

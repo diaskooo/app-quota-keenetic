@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -273,4 +274,35 @@ func jsonNum(v any) string {
 		return n.String()
 	}
 	return ""
+}
+
+func TestUserTags(t *testing.T) {
+	lines := []string{
+		"! $$$ Model: Keenetic",
+		"user admin",
+		"    password md5 0123456789abcdef0123456789abcdef",
+		"    tag cli",
+		"    tag http",
+		"!",
+		"user kid",
+		"    tag vpn",
+		"user admin2",
+		"    tag http",
+		"ip http port 80",
+	}
+	tests := []struct {
+		login string
+		want  []string
+	}{
+		{"admin", []string{"cli", "http"}},
+		{"kid", []string{"vpn"}},
+		{"admin2", []string{"http"}},
+		{"adm", nil}, // no prefix matches
+		{"nobody", nil},
+	}
+	for _, tt := range tests {
+		if got := userTags(lines, tt.login); !slices.Equal(got, tt.want) {
+			t.Errorf("userTags(%q) = %q, want %q", tt.login, got, tt.want)
+		}
+	}
 }

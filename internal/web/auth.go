@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"path"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/diaskooo/app-quota-keenetic/internal/router"
+	"github.com/diaskooo/app-quota-keenetic/internal/service"
 )
 
 // Sign-in: the page shows its own form, the router checks the password of a Keenetic user (the same accounts
@@ -24,8 +26,9 @@ const (
 	sessionCookie = "aq_session"
 	sessionTTL    = 30 * 24 * time.Hour
 	maxSessions   = 32 // a home has a handful of phones and computers; the oldest session goes first
-	maxFailures   = 5  // wrong passwords in a row before sign-in pauses
+	maxFailures   = 5  // wrong passwords in a row from one client before its sign-in pauses
 	lockoutPeriod = 5 * time.Minute
+	maxClients    = 256 // failure counters kept; a home network has far fewer devices
 )
 
 type session struct {
@@ -37,14 +40,30 @@ type sessions struct {
 	now     func() time.Time
 	loginMu sync.Mutex // one password check at a time: the failure counter cannot be raced past
 
-	mu          sync.Mutex
-	m           map[string]session
-	failures    int
+	mu    sync.Mutex
+	m     map[string]session
+	fails map[string]*clientFails // by client address
+}
+
+// clientFails counts wrong passwords from one client address. Counting per client keeps a device on the home
+// network from locking everybody out by typing wrong passwords. Everything that comes through the KeenDNS proxy
+// has the proxy's address (127.0.0.1) and shares one counter: the proxy does not pass the real one on.
+type clientFails struct {
+	n           int
+	last        time.Time
 	lockedUntil time.Time
 }
 
 func newSessions(now func() time.Time) *sessions {
-	return &sessions{now: now, m: map[string]session{}}
+	return &sessions{now: now, m: map[string]session{}, fails: map[string]*clientFails{}}
+}
+
+// clientAddr is the address failures are counted by.
+func clientAddr(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func (s *sessions) create(login string) (string, time.Time, error) {
@@ -72,7 +91,6 @@ func (s *sessions) create(login string) (string, time.Time, error) {
 	}
 	exp := now.Add(sessionTTL)
 	s.m[token] = session{login: login, expires: exp}
-	s.failures, s.lockedUntil = 0, time.Time{}
 	return token, exp, nil
 }
 
@@ -103,21 +121,60 @@ func (s *sessions) drop(r *http.Request) {
 	}
 }
 
-// locked returns how long sign-in stays paused after too many wrong passwords.
-func (s *sessions) locked() time.Duration {
+// locked returns how long sign-in stays paused for the client after too many wrong passwords.
+func (s *sessions) locked(client string) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lockedUntil.Sub(s.now())
+	if f := s.fails[client]; f != nil {
+		return f.lockedUntil.Sub(s.now())
+	}
+	return 0
 }
 
-func (s *sessions) failed() {
+func (s *sessions) failed(client string) {
+	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.failures++
-	if s.failures >= maxFailures {
-		s.failures = 0
-		s.lockedUntil = s.now().Add(lockoutPeriod)
+	f := s.fails[client]
+	if f == nil || now.Sub(f.last) >= lockoutPeriod { // an old miss is forgotten
+		if len(s.fails) >= maxClients {
+			s.pruneFailsLocked(now)
+		}
+		f = &clientFails{}
+		s.fails[client] = f
 	}
+	f.n++
+	f.last = now
+	if f.n >= maxFailures {
+		f.n = 0
+		f.lockedUntil = now.Add(lockoutPeriod)
+	}
+}
+
+// pruneFailsLocked forgets counters that no longer matter; when all still do, the oldest one goes,
+// an unlocked client before a locked one (flooding from many addresses must not lift a lockout).
+func (s *sessions) pruneFailsLocked(now time.Time) {
+	victim, victimLocked := "", false
+	for c, f := range s.fails {
+		isLocked := now.Before(f.lockedUntil)
+		if now.Sub(f.last) >= lockoutPeriod && !isLocked {
+			delete(s.fails, c)
+			continue
+		}
+		if victim == "" || (victimLocked && !isLocked) ||
+			(victimLocked == isLocked && f.last.Before(s.fails[victim].last)) {
+			victim, victimLocked = c, isLocked
+		}
+	}
+	if len(s.fails) >= maxClients && victim != "" {
+		delete(s.fails, victim)
+	}
+}
+
+func (s *sessions) succeeded(client string) {
+	s.mu.Lock()
+	delete(s.fails, client)
+	s.mu.Unlock()
 }
 
 type ctxKey int
@@ -154,9 +211,10 @@ func (s *sessions) handleLogin(c Controller) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "введите имя пользователя и пароль")
 			return
 		}
+		client := clientAddr(r)
 		s.loginMu.Lock()
 		defer s.loginMu.Unlock()
-		if d := s.locked(); d > 0 {
+		if d := s.locked(client); d > 0 {
 			w.Header().Set("Retry-After", fmt.Sprint(int(d.Seconds())+1))
 			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("слишком много неудачных попыток — повторите через %d мин", int(d.Minutes())+1))
 			return
@@ -164,13 +222,18 @@ func (s *sessions) handleLogin(c Controller) http.HandlerFunc {
 		err := c.Login(r.Context(), req.Login, req.Password)
 		switch {
 		case errors.Is(err, router.ErrBadCredentials):
-			s.failed()
+			s.failed(client)
 			writeError(w, http.StatusUnauthorized, "Неверное имя пользователя или пароль")
+			return
+		case errors.Is(err, service.ErrNoWebAccess):
+			// the password was right: not a guess, not counted
+			writeError(w, http.StatusForbidden, "У этого пользователя нет доступа к веб-интерфейсу роутера — войдите учётной записью администратора")
 			return
 		case err != nil:
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		s.succeeded(client)
 		token, exp, err := s.create(req.Login)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())

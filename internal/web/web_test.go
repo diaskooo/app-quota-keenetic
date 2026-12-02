@@ -39,6 +39,9 @@ func (f *fakeCtl) Login(ctx context.Context, login, password string) error {
 	if f.loginErr != nil {
 		return f.loginErr
 	}
+	if login == "vpn-user" && password == "s3cret" {
+		return service.ErrNoWebAccess
+	}
 	if login != "parent" || password != "s3cret" {
 		return router.ErrBadCredentials
 	}
