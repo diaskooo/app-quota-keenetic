@@ -87,4 +87,4 @@ appquota лягут рядом с Entware, а `rc.unslung` запустит `S99
 
 **Статус (2026-12-02):** пункты 1–8 сделаны (тесты: `cmd/appquota/initd_test.go`, `internal/update`,
 `internal/service/setup_test.go`, `internal/web/setup_test.go`). Проверки W2–W4 на роутере не выполнены — нет
-накопителя без Entware; до них установка через веб-панель в README помечена как проверенная частично.
+накопителя без Entware; до них установка через веб-панель в [README](../README.ru.md) помечена как проверенная частично.

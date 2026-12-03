@@ -24,9 +24,10 @@ import (
 //go:embed pages
 var pages embed.FS
 
-// export writes the static demo for GitHub Pages into dir: the page's own files, mock.js and data/ with the
-// answers of the demo's API, taken through the real HTTP handler (the snapshots have the API's exact shape).
-func export(dir string, d *demo) error {
+// export writes the static demo for GitHub Pages into dir: the page's own files, mock.js and data/<lang>/ with
+// the answers of the demo's API in each language of the made-up names, taken through the real HTTP handler (the
+// snapshots have the API's exact shape). mock.js reads the set of the page's language.
+func export(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("каталог %s: %w", dir, err)
 	}
@@ -40,7 +41,16 @@ func export(dir string, d *demo) error {
 	if err := writeFile(dir, "mock.js", mock); err != nil {
 		return err
 	}
+	for _, lang := range demoLangs {
+		if err := exportData(filepath.Join(dir, "data", lang), newDemo(lang)); err != nil {
+			return fmt.Errorf("%s: %w", lang, err)
+		}
+	}
+	return nil
+}
 
+// exportData writes the API snapshots of one demo into dir.
+func exportData(dir string, d *demo) error {
 	c := &client{h: web.NewHandler(d, time.Now)}
 	if err := c.login(); err != nil {
 		return err
@@ -50,7 +60,7 @@ func export(dir string, d *demo) error {
 		if err != nil {
 			return err
 		}
-		return writeFile(dir, "data/"+name+".json", raw)
+		return writeFile(dir, name+".json", raw)
 	}
 	for _, name := range []string{"status", "config", "hosts", "journal", "lan-addrs", "diag", "system", "update"} {
 		if err := snap("/api/"+name, name); err != nil {
@@ -66,7 +76,7 @@ func export(dir string, d *demo) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFile(dir, "data/catalog.json", raw); err != nil {
+	if err := writeFile(dir, "catalog.json", raw); err != nil {
 		return err
 	}
 	// traffic: every view and range, without a filter and with one filter (device, application, category);
@@ -99,7 +109,7 @@ func export(dir string, d *demo) error {
 		}
 	}
 	meta, _ := json.Marshal(map[string]any{"built_at": time.Now().UnixMilli()})
-	return writeFile(dir, "data/meta.json", meta)
+	return writeFile(dir, "meta.json", meta)
 }
 
 // trafficKey names a traffic snapshot; mock.js builds the same name from the page's query.

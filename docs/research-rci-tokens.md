@@ -173,7 +173,7 @@ JSON `{id, value, own}` (строка с одним токеном тоже пр
    журналы, фикстуры. В тестах — только синтетический токен.
 2. `tools/capture.ps1`: вырезать `X-NDMA-TKN` и значения токенов из дампов `show authentication token`.
 3. `docs/platform-findings.md` (результаты T1–T9), `docs/rci-api.md` (заголовок и коды), `CONTEXT.md`
-   (строка «Доступ»), README — раздел «Ошибка опроса rci: HTTP 401», `CHANGELOG.md`.
+   (строка «Доступ»), [README](../README.ru.md) — раздел «Ошибка опроса rci: HTTP 401», `CHANGELOG.md`.
 
 ### Порядок и сроки
 
