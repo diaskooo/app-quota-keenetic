@@ -4,7 +4,7 @@
 // The server replaces the version with a hash of the UI files: a new build → new worker → fresh cache.
 const VERSION = '__AQ_VERSION__';
 const CACHE = 'appquota-' + VERSION;
-const SHELL = ['./', 'app.js', 'style.css', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png',
+const SHELL = ['./', 'i18n.js', 'app.js', 'style.css', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'fonts/roboto-latin-400-normal.woff2', 'fonts/roboto-cyrillic-400-normal.woff2',
   'fonts/roboto-latin-700-normal.woff2', 'fonts/roboto-cyrillic-700-normal.woff2'];
 

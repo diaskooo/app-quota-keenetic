@@ -18,12 +18,12 @@ const QOS_CAT = {
   work: ['Удалённая работа и обучение', 4], surfing: ['Интернет-серфинг', 5], other: ['Другие', 6], filetransfering: ['Обмен файлами', 7],
 };
 const QOS_PRIO = ['', 'наивысший', 'критичный', 'высокий', 'выше среднего', 'средний', 'обычный', 'низкий'];
-function qosPrio(p) { return `${p} — ${QOS_PRIO[p]}`; }
+function qosPrio(p) { return `${p} — ${tx(QOS_PRIO[p])}`; }
 
 // fmtKbps: 512 → "512 Кбит/с", 1024 → "1 Мбит/с", 1536 → "1,5 Мбит/с".
 function fmtKbps(kbps) {
-  if (kbps < 1024) return `${kbps} Кбит/с`;
-  return `${String(Math.round(kbps / 1024 * 10) / 10).replace('.', ',')} Мбит/с`;
+  if (kbps < 1024) return tx('{0} Кбит/с', kbps);
+  return tx('{0} Мбит/с', dec(Math.round(kbps / 1024 * 10) / 10));
 }
 
 // throttleText: "1 Мбит/с" or "1 Мбит/с ↓ · 512 Кбит/с ↑".
@@ -96,7 +96,7 @@ function openModal(title, body, foot, opts) {
   const actions = h('div', { class: 'modal-foot' });
   const dlg = h('dialog', { class: 'modal' + (compact ? ' compact' : ''), 'aria-label': title, tabindex: '-1' },
     h('div', { class: 'modal-head' }, h('h1', {}, title),
-      h('button', { class: 'modal-x', type: 'button', 'aria-label': 'Закрыть', onclick: () => m.close() }, ICON.close())),
+      h('button', { class: 'modal-x', type: 'button', 'aria-label': tx('Закрыть'), onclick: () => m.close() }, ICON.close())),
     content, actions);
   // the 'close' event is queued (and late in a background tab): closing from code cleans up right away,
   // the event covers Escape
@@ -136,12 +136,12 @@ async function api(method, path, body) {
   const opt = { method, headers: { 'X-AQ-Request': '1' }, cache: 'no-store' };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   let res;
-  try { res = await fetch(path, opt); } catch (e) { throw new ApiError('Нет связи с роутером', 0); }
+  try { res = await fetch(path, opt); } catch (e) { throw new ApiError(tx('Нет связи с роутером'), 0); }
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
-  if (res.status === 401 && path !== '/api/login') showLogin('Сеанс завершён — войдите снова');
-  if (!res.ok) throw new ApiError((data && data.error) || `Ошибка ${res.status}`, res.status);
+  if (res.status === 401 && path !== '/api/login') showLogin(tx('Сеанс завершён — войдите снова'));
+  if (!res.ok) throw new ApiError((data && tsrv(data.error)) || tx('Ошибка {0}', res.status), res.status);
   return data;
 }
 
@@ -159,22 +159,22 @@ function toast(msg, bad) {
 
 function fmtMin(m) {
   m = Math.max(0, Math.round(m));
-  if (m < 60) return `${m} мин`;
+  if (m < 60) return tx('{0} мин', m);
   const hh = Math.floor(m / 60), mm = m % 60;
-  return mm ? `${hh} ч ${mm} мин` : `${hh} ч`;
+  return mm ? tx('{0} ч {1} мин', hh, mm) : tx('{0} ч', hh);
 }
 function fmtTime(iso) {
   const d = new Date(iso);
   if (!iso || d.getFullYear() < 2000) return '—';
-  return d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return d.toLocaleString(locale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 function fmtDate(date) {
   const d = new Date(date + 'T12:00:00');
-  return d.toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short' });
+  return d.toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short' });
 }
 function fmtUptime(sec) {
   const d = Math.floor(sec / 86400), hh = Math.floor(sec % 86400 / 3600), mm = Math.floor(sec % 3600 / 60);
-  return (d ? `${d} д ` : '') + `${hh} ч ${mm} мин`;
+  return (d ? tx('{0} д', d) + ' ' : '') + tx('{0} ч {1} мин', hh, mm);
 }
 function hostName(mac) { const x = S.hostByMac[mac]; return (x && x.name) || mac; }
 function groupName(id) { const g = S.cfg && S.cfg.groups.find(x => x.id === id); return g ? g.name : id; }
@@ -189,7 +189,7 @@ async function loadHosts() {
   try {
     S.hosts = await api('GET', '/api/hosts');
     S.hostByMac = Object.fromEntries(S.hosts.map(x => [x.mac, x]));
-  } catch (e) { S.hosts = S.hosts || []; toast('Список устройств: ' + e.message, true); }
+  } catch (e) { S.hosts = S.hosts || []; toast(tx('Список устройств: ') + e.message, true); }
 }
 
 // saveConfig applies a change to a copy of the config and sends it; on success the server's copy wins.
@@ -199,7 +199,7 @@ async function saveConfig(mutate, okMsg) {
   try {
     const r = await api('PUT', '/api/config', { revision: S.rev, config: cfg });
     S.cfg = r.config; S.rev = r.revision;
-    toast(r.warning || okMsg, !!r.warning);
+    toast(tsrv(r.warning) || okMsg, !!r.warning);
     loadStatus().then(render).catch(() => {});
     return '';
   } catch (e) {
@@ -213,7 +213,7 @@ async function action(path, body, okMsg) {
   S.busy = true;
   try {
     const r = await api('POST', path, body);
-    if (r && r.warning) { S.status = r.status; toast(r.warning, true); } else { S.status = r; toast(okMsg); }
+    if (r && r.warning) { S.status = r.status; toast(tsrv(r.warning), true); } else { S.status = r; toast(okMsg); }
     renderHealth(); render();
   } catch (e) { toast(e.message, true); } finally { S.busy = false; }
 }
@@ -226,7 +226,7 @@ function renderHealth() {
   const problems = (st.warnings || []).length + (st.last_error ? 1 : 0) + (st.enforce_error ? 1 : 0);
   el.className = 'health chip status ' + (problems ? 'bad' : 'good');
   const t = new Date(st.last_poll);
-  el.textContent = problems ? 'есть проблемы' : (t.getFullYear() > 2000 ? 'обновлено ' + t.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '');
+  el.textContent = problems ? tx('есть проблемы') : (t.getFullYear() > 2000 ? tx('обновлено ') + t.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) : '');
 }
 
 function setTab(tab) {
@@ -267,13 +267,13 @@ function render() {
 
 function banners() {
   const st = S.status, out = [];
-  if (st.uninstalled) out.push(h('div', { class: 'banner bad' }, 'Сервис отключён: блокировок нет. Удалить его с роутера полностью можно в «Настройках», блок «Удаление».'));
-  if (st.paused) out.push(h('div', { class: 'banner' }, 'Пауза: все блокировки сняты, учёт времени продолжается.',
-    h('div', {}, h('button', { class: 'btn primary', onclick: () => action('/api/pause', { paused: false }, 'Блокировки снова действуют') }, 'Возобновить'))));
-  if (st.mode === 'dry-run') out.push(h('div', { class: 'banner' }, 'Режим наблюдения: время считается, но роутер не блокирует. Включить блокировку — в «Настройках», блок «Режим».'));
-  for (const w of st.warnings || []) out.push(h('div', { class: 'banner bad' }, w));
-  if (st.last_error) out.push(h('div', { class: 'banner bad' }, 'Ошибка опроса: ' + st.last_error));
-  if (st.enforce_error) out.push(h('div', { class: 'banner bad' }, 'Ошибка блокировки: ' + st.enforce_error));
+  if (st.uninstalled) out.push(h('div', { class: 'banner bad' }, tx('Сервис отключён: блокировок нет. Удалить его с роутера полностью можно в «Настройках», блок «Удаление».')));
+  if (st.paused) out.push(h('div', { class: 'banner' }, tx('Пауза: все блокировки сняты, учёт времени продолжается.'),
+    h('div', {}, h('button', { class: 'btn primary', onclick: () => action('/api/pause', { paused: false }, tx('Блокировки снова действуют')) }, tx('Возобновить')))));
+  if (st.mode === 'dry-run') out.push(h('div', { class: 'banner' }, tx('Режим наблюдения: время считается, но роутер не блокирует. Включить блокировку — в «Настройках», блок «Режим».')));
+  for (const w of st.warnings || []) out.push(h('div', { class: 'banner bad' }, tsrv(w)));
+  if (st.last_error) out.push(h('div', { class: 'banner bad' }, tx('Ошибка опроса: ') + tsrv(st.last_error)));
+  if (st.enforce_error) out.push(h('div', { class: 'banner bad' }, tx('Ошибка блокировки: ') + tsrv(st.enforce_error)));
   return out;
 }
 
@@ -281,24 +281,24 @@ function banners() {
 function viewToday() {
   const st = S.status, out = banners();
   if (!st.rules.length) {
-    out.push(h('div', { class: 'card' }, h('div', { class: 'title' }, 'Правил пока нет'),
-      h('div', { class: 'muted' }, 'Правило задаёт суточный лимит времени или трафика для приложений на устройствах группы.'),
-      h('div', { class: 'actions' }, h('button', { class: 'btn small primary', onclick: () => { setTab('rules'); startRule(); } }, ICON.plus(), 'Создать правило'))));
+    out.push(h('div', { class: 'card' }, h('div', { class: 'title' }, tx('Правил пока нет')),
+      h('div', { class: 'muted' }, tx('Правило задаёт суточный лимит времени или трафика для приложений на устройствах группы.')),
+      h('div', { class: 'actions' }, h('button', { class: 'btn small primary', onclick: () => { setTab('rules'); startRule(); } }, ICON.plus(), tx('Создать правило')))));
   }
   for (const r of st.rules) out.push(ruleCard(r));
   const qos = (st.qos || []).filter(q => q.active);
   if (qos.length) {
     out.push(h('div', { class: 'card' },
-      h('div', { class: 'row between' }, h('div', { class: 'title' }, 'Приоритеты приложений'), h('span', { class: 'chip status warn' }, 'по расписанию')),
-      h('ul', { class: 'hosts' }, qos.map(q => h('li', {}, h('span', {}, (QOS_CAT[q.category] || [q.category])[0]), h('span', {}, qosPrio(q.actual || q.priority))))),
-      h('div', { class: 'muted' }, 'Для всей сети, пока идёт интервал; потом вернётся прежний порядок групп. Скорость не ограничивается: приоритет решает, кого роутер обслуживает первым, когда канал загружен.')));
+      h('div', { class: 'row between' }, h('div', { class: 'title' }, tx('Приоритеты приложений')), h('span', { class: 'chip status warn' }, tx('по расписанию'))),
+      h('ul', { class: 'hosts' }, qos.map(q => h('li', {}, h('span', {}, qosName(q.category)), h('span', {}, qosPrio(q.actual || q.priority))))),
+      h('div', { class: 'muted' }, tx('Для всей сети, пока идёт интервал; потом вернётся прежний порядок групп. Скорость не ограничивается: приоритет решает, кого роутер обслуживает первым, когда канал загружен.'))));
   }
   out.push(...strangers());
   if ((st.events || []).length) {
-    out.push(h('div', { class: 'card' }, h('div', { class: 'title' }, 'События'), h('ul', { class: 'hosts' },
-      st.events.slice().reverse().map(e => h('li', {}, h('span', {}, e.text), h('span', { class: 'muted nowrap' }, fmtTime(e.at)))))));
+    out.push(h('div', { class: 'card' }, h('div', { class: 'title' }, tx('События')), h('ul', { class: 'hosts' },
+      st.events.slice().reverse().map(e => h('li', {}, h('span', {}, tsrv(e.text)), h('span', { class: 'muted nowrap' }, fmtTime(e.at)))))));
   }
-  out.push(h('p', { class: 'muted' }, `Данные обновляются раз в ${Math.round(S.cfg.poll_interval_sec / 60)} мин; ручные действия применяются сразу.`));
+  out.push(h('p', { class: 'muted' }, tx('Данные обновляются раз в {0} мин; ручные действия применяются сразу.', Math.round(S.cfg.poll_interval_sec / 60))));
   return out;
 }
 
@@ -307,57 +307,57 @@ function meter(used, limit, fmt, rest) {
   const bar = h('div', { class: 'bar' + (used >= limit ? ' over' : '') }, h('div'));
   bar.firstChild.style.width = (limit > 0 ? Math.min(100, used / limit * 100) : 100) + '%';
   return [h('div', { class: 'row between', style: null },
-    h('div', {}, h('span', { class: 'big' }, fmt(used)), h('span', { class: 'muted' }, ` из ${fmt(limit)}`)),
+    h('div', {}, h('span', { class: 'big' }, fmt(used)), h('span', { class: 'muted' }, ' ' + tx('из {0}', fmt(limit)))),
     h('div', { class: 'muted' }, rest)), bar];
 }
 
 function ruleCard(r) {
   const ov = r.overrides || {};
   let chip;
-  if (!r.enabled) chip = h('span', { class: 'chip status off' }, 'Выключено');
-  else if (r.blocked && r.action === 'throttle') chip = h('span', { class: 'chip status warn', title: REASON[r.reason] || '' }, 'Замедлено');
-  else if (r.blocked) chip = h('span', { class: 'chip status bad' }, REASON[r.reason] || 'Заблокировано');
-  else if (ov.unblock_today) chip = h('span', { class: 'chip status warn' }, 'Без ограничений до конца дня');
-  else if (S.status.paused) chip = h('span', { class: 'chip status warn' }, 'Пауза');
-  else chip = h('span', { class: 'chip status good' }, 'Доступно');
+  if (!r.enabled) chip = h('span', { class: 'chip status off' }, tx('Выключено'));
+  else if (r.blocked && r.action === 'throttle') chip = h('span', { class: 'chip status warn', title: tx(REASON[r.reason] || '') }, tx('Замедлено'));
+  else if (r.blocked) chip = h('span', { class: 'chip status bad' }, tx(REASON[r.reason] || 'Заблокировано'));
+  else if (ov.unblock_today) chip = h('span', { class: 'chip status warn' }, tx('Без ограничений до конца дня'));
+  else if (S.status.paused) chip = h('span', { class: 'chip status warn' }, tx('Пауза'));
+  else chip = h('span', { class: 'chip status good' }, tx('Доступно'));
 
   const meters = [];
-  if (r.has_time_limit) meters.push(meter(r.used_min, r.limit_min, fmtMin, r.remaining_min > 0 ? `осталось ${fmtMin(r.remaining_min)}` : 'время исчерпано'));
-  if (r.has_traffic_limit) meters.push(meter(r.used_bytes, r.limit_bytes, fmtBytes, r.remaining_bytes > 0 ? `осталось ${fmtBytes(r.remaining_bytes)}` : 'трафик исчерпан'));
+  if (r.has_time_limit) meters.push(meter(r.used_min, r.limit_min, fmtMin, r.remaining_min > 0 ? tx('осталось {0}', fmtMin(r.remaining_min)) : tx('время исчерпано')));
+  if (r.has_traffic_limit) meters.push(meter(r.used_bytes, r.limit_bytes, fmtBytes, r.remaining_bytes > 0 ? tx('осталось {0}', fmtBytes(r.remaining_bytes)) : tx('трафик исчерпан')));
   const unlimited = [];
-  if (!r.has_time_limit) unlimited.push('время ' + fmtMin(r.used_min));
-  if (!r.has_traffic_limit && r.used_bytes > 0) unlimited.push('трафик ' + fmtBytes(r.used_bytes));
+  if (!r.has_time_limit) unlimited.push(tx('время ') + fmtMin(r.used_min));
+  if (!r.has_traffic_limit && r.used_bytes > 0) unlimited.push(tx('трафик ') + fmtBytes(r.used_bytes));
 
   const extras = [];
-  if (ov.bonus_min) extras.push(h('span', { class: 'chip' }, `+${fmtMin(ov.bonus_min)} добавлено сегодня`));
-  if (ov.bonus_mb) extras.push(h('span', { class: 'chip' }, `+${fmtBytes(ov.bonus_mb * MIB)} трафика добавлено сегодня`));
-  if (!r.in_window && r.enabled) extras.push(h('span', { class: 'chip' }, 'сейчас вне разрешённого времени'));
+  if (ov.bonus_min) extras.push(h('span', { class: 'chip' }, tx('+{0} добавлено сегодня', fmtMin(ov.bonus_min))));
+  if (ov.bonus_mb) extras.push(h('span', { class: 'chip' }, tx('+{0} трафика добавлено сегодня', fmtBytes(ov.bonus_mb * MIB))));
+  if (!r.in_window && r.enabled) extras.push(h('span', { class: 'chip' }, tx('сейчас вне разрешённого времени')));
   const throttle = r.action === 'throttle';
-  if (throttle && r.blocked) extras.push(h('span', { class: 'chip' }, `скорость ${throttleText(r.throttle_kbps)}` + (r.reason === 'always' ? ' постоянно' : '')));
+  if (throttle && r.blocked) extras.push(h('span', { class: 'chip' }, tx('скорость {0}', throttleText(r.throttle_kbps)) + (r.reason === 'always' ? tx(' постоянно') : '')));
 
   const rule = r.id, base = `/api/rules/${encodeURIComponent(rule)}`;
-  const bonus = m => action(base + '/bonus', { minutes: m }, `Добавлено ${fmtMin(m)}`);
-  const bonusMB = mb => action(base + '/bonus', { mb }, `Добавлено ${fmtMB(mb)}`);
+  const bonus = m => action(base + '/bonus', { minutes: m }, tx('Добавлено {0}', fmtMin(m)));
+  const bonusMB = mb => action(base + '/bonus', { mb }, tx('Добавлено {0}', fmtMB(mb)));
   const acts = [
     r.has_time_limit ? [
-      h('button', { class: 'btn small', onclick: () => bonus(15) }, '+15 мин'),
-      h('button', { class: 'btn small', onclick: () => bonus(30) }, '+30 мин'),
-      h('button', { class: 'btn small', onclick: () => bonus(60) }, '+1 ч')] : null,
+      h('button', { class: 'btn small', onclick: () => bonus(15) }, tx('+15 мин')),
+      h('button', { class: 'btn small', onclick: () => bonus(30) }, tx('+30 мин')),
+      h('button', { class: 'btn small', onclick: () => bonus(60) }, tx('+1 ч'))] : null,
     r.has_traffic_limit ? [
-      h('button', { class: 'btn small', onclick: () => bonusMB(500) }, '+500 МБ'),
-      h('button', { class: 'btn small', onclick: () => bonusMB(1024) }, '+1 ГБ')] : null,
+      h('button', { class: 'btn small', onclick: () => bonusMB(500) }, tx('+500 МБ')),
+      h('button', { class: 'btn small', onclick: () => bonusMB(1024) }, tx('+1 ГБ'))] : null,
     r.blocked
-      ? h('button', { class: 'btn small primary', onclick: () => action(base + '/unblock', {}, 'Ограничение снято до конца дня') }, throttle ? 'Без замедления до конца дня' : 'Разрешить до конца дня')
-      : h('button', { class: 'btn small', onclick: () => action(base + '/block', {}, throttle ? 'Замедлено до конца дня' : 'Заблокировано до конца дня') }, throttle ? 'Замедлить сейчас' : 'Заблокировать сейчас'),
+      ? h('button', { class: 'btn small primary', onclick: () => action(base + '/unblock', {}, tx('Ограничение снято до конца дня')) }, throttle ? tx('Без замедления до конца дня') : tx('Разрешить до конца дня'))
+      : h('button', { class: 'btn small', onclick: () => action(base + '/block', {}, throttle ? tx('Замедлено до конца дня') : tx('Заблокировано до конца дня')) }, throttle ? tx('Замедлить сейчас') : tx('Заблокировать сейчас')),
   ];
   if (ov.bonus_min || ov.bonus_mb || ov.block_now || ov.unblock_today) {
-    acts.push(h('button', { class: 'btn small', onclick: () => action(base + '/reset', {}, 'Ручные действия отменены') }, 'Отменить ручные действия'));
+    acts.push(h('button', { class: 'btn small', onclick: () => action(base + '/reset', {}, tx('Ручные действия отменены')) }, tx('Отменить ручные действия')));
   }
 
   return h('div', { class: 'card' + (r.enabled ? '' : ' dim') },
     h('div', { class: 'row between' }, h('div', { class: 'grow' }, h('div', { class: 'title' }, r.name), h('div', { class: 'muted' }, groupName(r.group))), chip),
     meters,
-    unlimited.length ? h('div', { class: 'muted' }, (meters.length ? 'Без лимита: ' : 'Сегодня: ') + unlimited.join(', ')) : null,
+    unlimited.length ? h('div', { class: 'muted' }, (meters.length ? tx('Без лимита: ') : tx('Сегодня: ')) + unlimited.join(', ')) : null,
     extras.length ? h('div', { class: 'row' }, extras) : null,
     (r.hosts || []).length ? h('ul', { class: 'hosts' },
       r.hosts.map(x => h('li', {}, h('span', { class: 'row' }, h('span', { class: 'dot' + ((S.hostByMac[x.mac] || {}).active ? ' on' : '') }), hostName(x.mac)),
@@ -378,20 +378,20 @@ function strangers() {
     const groups = [...new Set(rules.map(r => r.group))];
     out.push(h('div', { class: 'stranger' },
       h('div', {}, x.name || x.mac, x.name ? h('span', { class: 'muted' }, ' ' + x.mac) : null),
-      h('div', { class: 'muted' }, `За сутки замечено: ${rules.map(r => r.name).join(', ')}.`),
-      x.random_mac ? h('div', { class: 'warnline' }, '⚠ Случайный MAC — возможно, это знакомое устройство с новым адресом.') : null,
+      h('div', { class: 'muted' }, tx('За сутки замечено: {0}.', rules.map(r => r.name).join(', '))),
+      x.random_mac ? h('div', { class: 'warnline' }, tx('⚠ Случайный MAC — возможно, это знакомое устройство с новым адресом.')) : null,
       h('div', { class: 'actions' },
         groups.map(gid => h('button', {
           class: 'btn small', onclick: async () => {
-            const err = await saveConfig(c => { const g = c.groups.find(g => g.id === gid); if (g && !g.hosts.includes(x.mac)) g.hosts.push(x.mac); }, 'Устройство добавлено в группу');
+            const err = await saveConfig(c => { const g = c.groups.find(g => g.id === gid); if (g && !g.hosts.includes(x.mac)) g.hosts.push(x.mac); }, tx('Устройство добавлено в группу'));
             if (err) toast(err, true); else loadHosts().then(render);
           },
-        }, ICON.plus(), `В группу «${groupName(gid)}»`)),
-        h('button', { class: 'btn small', onclick: () => { localStorage.setItem(IGNORED_KEY, JSON.stringify([...skip, x.mac])); render(); } }, 'Скрыть'))));
+        }, ICON.plus(), tx('В группу «{0}»', groupName(gid)))),
+        h('button', { class: 'btn small', onclick: () => { localStorage.setItem(IGNORED_KEY, JSON.stringify([...skip, x.mac])); render(); } }, tx('Скрыть')))));
   }
   return out.length ? [h('div', { class: 'card' },
-    h('div', { class: 'row between' }, h('div', { class: 'title' }, 'Устройства без ограничений'), h('span', { class: 'chip' }, String(out.length))),
-    h('div', { class: 'muted' }, 'Не входят ни в одну группу, но сегодня на них были приложения из правил: лимиты на них не действуют.'),
+    h('div', { class: 'row between' }, h('div', { class: 'title' }, tx('Устройства без ограничений')), h('span', { class: 'chip' }, String(out.length))),
+    h('div', { class: 'muted' }, tx('Не входят ни в одну группу, но сегодня на них были приложения из правил: лимиты на них не действуют.')),
     out)] : [];
 }
 
@@ -402,21 +402,21 @@ function windowsEditor(ws, def) {
       h('div', { class: 'days' }, DAYS.map(([id, label]) => h('button', {
         type: 'button', 'aria-pressed': String(w.days.includes(id)),
         onclick: () => { w.days = w.days.includes(id) ? w.days.filter(x => x !== id) : DAYS.map(x => x[0]).filter(x => x === id || w.days.includes(x)); render(); },
-      }, label))),
+      }, tx(label)))),
       h('div', { class: 'field-row' },
-        field('С', h('input', { type: 'time', value: w.from, onchange: e => { w.from = e.target.value; } }), null, 'narrow'),
-        field('До', h('input', { type: 'time', value: w.to === '24:00' ? '00:00' : w.to, onchange: e => { w.to = e.target.value === '00:00' ? '24:00' : e.target.value; } }), null, 'narrow'),
-        h('button', { class: 'btn small', onclick: () => { ws.splice(i, 1); render(); } }, ICON.trash(), 'Убрать')))),
-    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: () => { ws.push(clone(def)); render(); } }, ICON.plus(), 'Интервал времени')),
-    h('p', { class: 'muted note' }, 'Интервал, который заканчивается раньше, чем начинается, переходит через полночь (например 20:00–02:00).'),
+        field(tx('С'), h('input', { type: 'time', value: w.from, onchange: e => { w.from = e.target.value; } }), null, 'narrow'),
+        field(tx('До'), h('input', { type: 'time', value: w.to === '24:00' ? '00:00' : w.to, onchange: e => { w.to = e.target.value === '00:00' ? '24:00' : e.target.value; } }), null, 'narrow'),
+        h('button', { class: 'btn small', onclick: () => { ws.splice(i, 1); render(); } }, ICON.trash(), tx('Убрать'))))),
+    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: () => { ws.push(clone(def)); render(); } }, ICON.plus(), tx('Интервал времени'))),
+    h('p', { class: 'muted note' }, tx('Интервал, который заканчивается раньше, чем начинается, переходит через полночь (например 20:00–02:00).')),
   ];
 }
 
 // ---------- Rules ----------
 function windowsText(ws) {
-  if (!ws || !ws.length) return 'весь день';
+  if (!ws || !ws.length) return tx('весь день');
   return ws.map(w => {
-    const days = w.days.length === 7 ? 'ежедневно' : DAYS.filter(d => w.days.includes(d[0])).map(d => d[1]).join(', ');
+    const days = w.days.length === 7 ? tx('ежедневно') : DAYS.filter(d => w.days.includes(d[0])).map(d => tx(d[1])).join(', ');
     return `${days} ${w.from}\u2060–\u2060${w.to}`; // word joiners: the range never wraps at the dash
   }).join('; ');
 }
@@ -424,13 +424,13 @@ function windowsText(ws) {
 // limitsText: "Лимит: будни 2 ч, выходные 3 ч · Трафик: будни 2 ГБ, выходные 5 ГБ".
 function limitsText(r) {
   const parts = [];
-  if (r.limit_min) parts.push(`Лимит: будни ${fmtMin(r.limit_min.weekday)}, выходные ${fmtMin(r.limit_min.weekend)}`);
-  if (r.limit_mb) parts.push(`Трафик: будни ${fmtMB(r.limit_mb.weekday)}, выходные ${fmtMB(r.limit_mb.weekend)}`);
+  if (r.limit_min) parts.push(tx('Лимит: будни {0}, выходные {1}', fmtMin(r.limit_min.weekday), fmtMin(r.limit_min.weekend)));
+  if (r.limit_mb) parts.push(tx('Трафик: будни {0}, выходные {1}', fmtMB(r.limit_mb.weekday), fmtMB(r.limit_mb.weekend)));
   if (r.action === 'throttle' && r.throttle_kbps) {
     const t = throttleText(r.throttle_kbps);
-    parts.push(parts.length ? `Затем замедлить до ${t}` : (r.windows || []).length ? `Вне интервалов замедлить до ${t}` : `Замедление постоянно: ${t}`);
+    parts.push(tx(parts.length ? 'Затем замедлить до {0}' : (r.windows || []).length ? 'Вне интервалов замедлить до {0}' : 'Замедление постоянно: {0}', t));
   }
-  return parts.length ? parts.join(' · ') : 'Без лимитов';
+  return parts.length ? parts.join(' · ') : tx('Без лимитов');
 }
 
 // clickable table row, as in the panel: Enter on the focused row works like a click
@@ -439,41 +439,41 @@ function clickRow(cls, open, ...cells) {
 }
 // a control inside a clickable row does its own job, without opening the row
 function noRowClick(el) { el.addEventListener('click', e => e.stopPropagation()); return el; }
-function devCount(gid) { const g = S.cfg.groups.find(x => x.id === gid); return g ? `${g.hosts.length} устр.` : 'группа удалена'; }
+function devCount(gid) { const g = S.cfg.groups.find(x => x.id === gid); return g ? tx('{0} устр.', g.hosts.length) : tx('группа удалена'); }
 
 function viewRules() {
   ensureCategories();
   const rules = S.cfg.rules;
-  const toggle = r => noRowClick(h('label', { class: 'switch', title: r.enabled ? 'Правило включено' : 'Правило выключено' }, h('input', {
-    type: 'checkbox', checked: r.enabled, 'aria-label': `Правило «${r.name}» включено`, onchange: async e => {
+  const toggle = r => noRowClick(h('label', { class: 'switch', title: r.enabled ? tx('Правило включено') : tx('Правило выключено') }, h('input', {
+    type: 'checkbox', checked: r.enabled, 'aria-label': tx('Правило «{0}» включено', r.name), onchange: async e => {
       const on = e.target.checked;
-      const err = await saveConfig(c => { c.rules.find(x => x.id === r.id).enabled = on; }, on ? 'Правило включено' : 'Правило выключено');
+      const err = await saveConfig(c => { c.rules.find(x => x.id === r.id).enabled = on; }, on ? tx('Правило включено') : tx('Правило выключено'));
       if (err) { toast(err, true); e.target.checked = !on; }
     },
   })));
   const row = r => clickRow(r.enabled ? '' : 'off', () => editRule(r),
     h('td', {}, r.name,
       h('span', { class: 'subline show-sm' }, groupName(r.group)),
-      h('span', { class: 'subline' }, r.targets.map(targetLabel).join(', ') || 'ничего не выбрано')),
+      h('span', { class: 'subline' }, r.targets.map(targetLabel).join(', ') || tx('ничего не выбрано'))),
     h('td', { class: 'hide-sm' }, groupName(r.group), h('span', { class: 'subline' }, devCount(r.group))),
-    h('td', {}, limitsText(r), h('span', { class: 'subline' }, 'Время: ' + windowsText(r.windows))),
+    h('td', {}, limitsText(r), h('span', { class: 'subline' }, tx('Время: ') + windowsText(r.windows))),
     h('td', { class: 'acts' }, toggle(r)),
-    h('td', { class: 'acts hide-sm' }, noRowClick(h('button', { class: 'btn icon small', 'aria-label': `Изменить правило «${r.name}»`, onclick: () => editRule(r) }, ICON.pencil()))));
+    h('td', { class: 'acts hide-sm' }, noRowClick(h('button', { class: 'btn icon small', 'aria-label': tx('Изменить правило «{0}»', r.name), onclick: () => editRule(r) }, ICON.pencil()))));
   return [
-    h('div', { class: 'page-head' }, h('h1', {}, 'Правила'),
-      help('Правило задаёт суточный лимит времени или трафика для приложений на устройствах одной группы и время суток, когда ими можно пользоваться.')),
-    h('p', { class: 'page-desc' }, 'Суточные лимиты для групп устройств. Нажмите на правило, чтобы изменить или удалить его; переключатель включает и выключает правило сразу.'),
-    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: startRule }, ICON.plus(), 'Добавить правило')),
+    h('div', { class: 'page-head' }, h('h1', {}, tx('Правила')),
+      help(tx('Правило задаёт суточный лимит времени или трафика для приложений на устройствах одной группы и время суток, когда ими можно пользоваться.'))),
+    h('p', { class: 'page-desc' }, tx('Суточные лимиты для групп устройств. Нажмите на правило, чтобы изменить или удалить его; переключатель включает и выключает правило сразу.')),
+    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: startRule }, ICON.plus(), tx('Добавить правило'))),
     rules.length
       ? h('table', {},
-        h('thead', {}, h('tr', {}, h('th', {}, 'Правило'), h('th', { class: 'hide-sm' }, 'Группа'), h('th', {}, 'Лимит в день'), h('th', {}, 'Вкл.'), h('th', { class: 'hide-sm' }))),
+        h('thead', {}, h('tr', {}, h('th', {}, tx('Правило')), h('th', { class: 'hide-sm' }, tx('Группа')), h('th', {}, tx('Лимит в день')), h('th', {}, tx('Вкл.')), h('th', { class: 'hide-sm' }))),
         h('tbody', {}, rules.map(row)))
-      : h('div', { class: 'spacer' }, 'Правил пока нет'),
+      : h('div', { class: 'spacer' }, tx('Правил пока нет')),
   ];
 }
 
 function startRule() {
-  if (!S.cfg.groups.length) { toast('Сначала создайте группу устройств', true); setTab('groups'); return; }
+  if (!S.cfg.groups.length) { toast(tx('Сначала создайте группу устройств'), true); setTab('groups'); return; }
   S.draft = { id: newId('r'), name: '', enabled: true, group: S.cfg.groups[0].id, targets: [], limit_min: { weekday: 120, weekend: 120 }, windows: [], _new: true };
   openRuleEditor();
 }
@@ -487,18 +487,18 @@ function editRule(r) {
 function openRuleEditor() {
   S.draftErr = '';
   const d = S.draft;
-  openModal(d._new ? 'Новое правило' : d.name, ruleEditorBody, () => [
+  openModal(d._new ? tx('Новое правило') : d.name, ruleEditorBody, () => [
     h('div', { class: 'err', role: 'alert' }, S.draftErr),
-    d._new ? null : h('button', { class: 'btn del', 'aria-label': 'Удалить правило', onclick: deleteDraftRule }, ICON.trash(), h('span', {}, 'Удалить правило')),
-    h('button', { class: 'btn', onclick: closeModal }, 'Отмена'),
-    h('button', { class: 'btn primary', onclick: saveDraft }, d._new ? 'Создать' : 'Сохранить'),
+    d._new ? null : h('button', { class: 'btn del', 'aria-label': tx('Удалить правило'), onclick: deleteDraftRule }, ICON.trash(), h('span', {}, tx('Удалить правило'))),
+    h('button', { class: 'btn', onclick: closeModal }, tx('Отмена')),
+    h('button', { class: 'btn primary', onclick: saveDraft }, d._new ? tx('Создать') : tx('Сохранить')),
   ], { onclose: () => { S.draft = null; S.draftErr = ''; render(); } });
 }
 
 async function deleteDraftRule() {
   const d = S.draft;
-  if (!d || !confirm(`Удалить правило «${d.name}»? Блокировки по нему будут сняты.`)) return;
-  const err = await saveConfig(c => { c.rules = c.rules.filter(x => x.id !== d.id); }, 'Правило удалено');
+  if (!d || !confirm(tx('Удалить правило «{0}»? Блокировки по нему будут сняты.', d.name))) return;
+  const err = await saveConfig(c => { c.rules = c.rules.filter(x => x.id !== d.id); }, tx('Правило удалено'));
   if (err) { S.draftErr = err; render(); return; }
   closeModal();
 }
@@ -516,7 +516,7 @@ function loadCategories() {
   if (!CAT.loading) {
     CAT.loading = api('GET', '/api/catalog?kind=group&limit=200')
       .then(items => {
-        CAT.groups = items.slice().sort((a, b) => catName(a).localeCompare(catName(b), 'ru'));
+        CAT.groups = items.slice().sort((a, b) => catName(a).localeCompare(catName(b), LANG));
         CAT.err = '';
         return CAT.groups;
       })
@@ -545,8 +545,8 @@ function categoryName(id, fallback) {
   return g ? catName(g) : fallback;
 }
 function targetLabel(t) {
-  if (t.kind === 'host') return 'весь трафик';
-  return t.kind === 'group' ? 'категория: ' + categoryName(t.id, t.short) : t.short;
+  if (t.kind === 'host') return tx('весь трафик');
+  return t.kind === 'group' ? tx('категория: ') + categoryName(t.id, t.short) : t.short;
 }
 const ALL_TRAFFIC = { kind: 'host' };
 function isAllTraffic(r) { return (r.targets || []).some(t => t.kind === 'host'); }
@@ -561,8 +561,8 @@ function ruleEditorBody() {
   const apps = d.targets.filter(t => t.kind === 'application');
   const chosen = new Set(groups.map(t => t.id));
   const chip = (t, label) => h('span', { class: 'chip' }, label,
-    h('button', { 'aria-label': 'Убрать ' + label, onclick: () => { d.targets = d.targets.filter(x => x !== t); render(); } }, '×'));
-  const chips = (list, label) => h('div', { class: 'chips' }, list.length ? list.map(t => chip(t, label(t))) : h('span', { class: 'muted' }, 'не выбрано'));
+    h('button', { 'aria-label': tx('Убрать ') + label, onclick: () => { d.targets = d.targets.filter(x => x !== t); render(); } }, '×'));
+  const chips = (list, label) => h('div', { class: 'chips' }, list.length ? list.map(t => chip(t, label(t))) : h('span', { class: 'muted' }, tx('не выбрано')));
 
   // categories: a select of the ones not chosen yet; choosing one drops its applications (counted by it already)
   const addCategory = id => {
@@ -571,19 +571,19 @@ function ruleEditorBody() {
     const inside = d.targets.filter(t => t.kind !== 'group' && t.group === id);
     d.targets = d.targets.filter(t => !inside.includes(t));
     d.targets.push({ kind: 'group', id: g.id, short: g.short });
-    if (inside.length) toast(`Убраны приложения категории «${catName(g)}»: ${inside.map(t => t.short).join(', ')} — их трафик уже учитывается`);
+    if (inside.length) toast(tx('Убраны приложения категории «{0}»: {1} — их трафик уже учитывается', catName(g), inside.map(t => t.short).join(', ')));
     render();
   };
   let categories;
   if (CAT.groups) {
-    categories = field('Добавить категорию', h('select', { onchange: e => addCategory(+e.target.value) },
-      h('option', { value: '' }, 'Выберите категорию'),
+    categories = field(tx('Добавить категорию'), h('select', { onchange: e => addCategory(+e.target.value) },
+      h('option', { value: '' }, tx('Выберите категорию')),
       CAT.groups.filter(g => !chosen.has(g.id)).map(g => h('option', { value: g.id }, catName(g)))));
   } else if (CAT.err) {
-    categories = h('div', { class: 'row' }, h('span', { class: 'err' }, 'Категории: ' + CAT.err),
-      h('button', { class: 'btn small', onclick: () => { CAT.err = ''; render(); } }, 'Повторить'));
+    categories = h('div', { class: 'row' }, h('span', { class: 'err' }, tx('Категории: ') + CAT.err),
+      h('button', { class: 'btn small', onclick: () => { CAT.err = ''; render(); } }, tx('Повторить')));
   } else {
-    categories = h('p', { class: 'muted' }, 'Загрузка категорий…');
+    categories = h('p', { class: 'muted' }, tx('Загрузка категорий…'));
   }
 
   const results = h('div', { class: 'results', hidden: true });
@@ -601,8 +601,8 @@ function ruleEditorBody() {
   const limitBlock = (key, title, unit, def, maxV, step) => h('div', { class: 'limit' },
     h('div', { class: 'checks' }, check(title, { checked: !!d[key], onchange: e => { d[key] = e.target.checked ? Object.assign({}, def) : null; render(); } })),
     d[key] ? h('div', { class: 'field-row' },
-      field(`Будни, ${unit}`, num(d[key], 'weekday', maxV, step), null, 'narrow'),
-      field(`Выходные, ${unit}`, num(d[key], 'weekend', maxV, step), null, 'narrow')) : null);
+      field(tx('Будни, {0}', unit), num(d[key], 'weekday', maxV, step), null, 'narrow'),
+      field(tx('Выходные, {0}', unit), num(d[key], 'weekend', maxV, step), null, 'narrow')) : null);
 
   // what happens while the rule is in force: block its applications or slow the devices down
   const allTraffic = isAllTraffic(d);
@@ -611,21 +611,20 @@ function ruleEditorBody() {
     const cur = d.throttle_kbps[key] || 0;
     const opts = RATES.includes(cur) || !cur ? RATES : [cur, ...RATES].sort((a, b) => a - b);
     return field(label, h('select', { onchange: e => { d.throttle_kbps[key] = +e.target.value; } },
-      allowSame ? h('option', { value: 0, selected: !cur ? 'selected' : null }, 'как загрузка') : null,
+      allowSame ? h('option', { value: 0, selected: !cur ? 'selected' : null }, tx('как загрузка')) : null,
       opts.map(v => h('option', { value: v, selected: v === cur ? 'selected' : null }, fmtKbps(v)))), null, 'narrow');
   };
   const actionBlock = [
     // all traffic cannot be blocked by an application filter: such a rule only slows the devices down
-    allTraffic ? null : h('div', { class: 'seg-row' }, segmented([['block', 'Заблокировать приложения'], ['throttle', 'Замедлить устройства']], throttle ? 'throttle' : 'block', v => {
+    allTraffic ? null : h('div', { class: 'seg-row' }, segmented([['block', tx('Заблокировать приложения')], ['throttle', tx('Замедлить устройства')]], throttle ? 'throttle' : 'block', v => {
       d.action = v;
       if (v === 'throttle' && !d.throttle_kbps) d.throttle_kbps = { down: 1024 };
       render();
-    }, 'Действие')),
+    }, tx('Действие'))),
     throttle ? [
-      h('div', { class: 'field-row' }, rateSelect('down', 'Загрузка', false), rateSelect('up', 'Отдача', true)),
-      h('p', { class: 'muted note' }, (allTraffic ? '' : 'Замедляется весь интернет устройств группы, а не только выбранные приложения (они задают, что считается в лимит). ')
-        + 'Используется лимит скорости устройства KeeneticOS: нужен компонент «Ограничитель скорости», устройство должно быть зарегистрировано. '
-        + 'Если у устройства уже есть свой лимит, он вернётся, когда замедление снимется; свой лимит строже — он и останется.'),
+      h('div', { class: 'field-row' }, rateSelect('down', tx('Загрузка'), false), rateSelect('up', tx('Отдача'), true)),
+      h('p', { class: 'muted note' }, (allTraffic ? '' : tx('Замедляется весь интернет устройств группы, а не только выбранные приложения (они задают, что считается в лимит). '))
+        + tx('Используется лимит скорости устройства KeeneticOS: нужен компонент «Ограничитель скорости», устройство должно быть зарегистрировано. Если у устройства уже есть свой лимит, он вернётся, когда замедление снимется; свой лимит строже — он и останется.')),
     ] : null,
   ];
 
@@ -643,42 +642,41 @@ function ruleEditorBody() {
     render();
   };
   const what = allTraffic
-    ? h('p', { class: 'muted note' }, 'Считается весь трафик устройств группы — загрузка и отдача, по учёту самого роутера (классификатор приложений не нужен). '
-      + 'Учитываются только зарегистрированные устройства. Трафик, пока устройства замедлены, в лимит не входит.')
+    ? h('p', { class: 'muted note' }, tx('Считается весь трафик устройств группы — загрузка и отдача, по учёту самого роутера (классификатор приложений не нужен). Учитываются только зарегистрированные устройства. Трафик, пока устройства замедлены, в лимит не входит.'))
     : [
-      h('div', { class: 'subhead' }, 'Категории'),
+      h('div', { class: 'subhead' }, tx('Категории')),
       chips(groups, t => categoryName(t.id, t.short)),
       categories,
-      h('div', { class: 'subhead' }, 'Приложения'),
+      h('div', { class: 'subhead' }, tx('Приложения')),
       chips(apps, t => t.short),
-      field('Найти приложение', search, 'Например: youtube, tiktok, roblox'),
+      field(tx('Найти приложение'), search, tx('Например: youtube, tiktok, roblox')),
       results,
-      h('p', { class: 'muted note' }, 'Время всех выбранных категорий и приложений считается общим. Категория учитывает все свои приложения — добавлять их отдельно не нужно.'),
+      h('p', { class: 'muted note' }, tx('Время всех выбранных категорий и приложений считается общим. Категория учитывает все свои приложения — добавлять их отдельно не нужно.')),
     ];
 
   return [
-    h('section', {}, h('h2', {}, 'Основные настройки'),
-      field('Название', h('input', { type: 'text', value: d.name, maxlength: 60, placeholder: ' ', oninput: e => { d.name = e.target.value; } }), 'Например: YouTube детям'),
-      field('Для каких устройств', h('select', { onchange: e => { d.group = e.target.value; } },
-        S.cfg.groups.map(g => h('option', { value: g.id, selected: g.id === d.group ? 'selected' : null }, `${g.name} (${g.hosts.length} устр.)`)))),
-      h('div', { class: 'checks' }, check('Правило включено', { checked: d.enabled, onchange: e => { d.enabled = e.target.checked; } }))),
-    h('section', {}, h('h2', {}, 'Что считать'),
-      h('div', { class: 'seg-row' }, segmented([['apps', 'Приложения и категории'], ['host', 'Весь трафик']], allTraffic ? 'host' : 'apps', v => setAllTraffic(v === 'host'), 'Что считать')),
+    h('section', {}, h('h2', {}, tx('Основные настройки')),
+      field(tx('Название'), h('input', { type: 'text', value: d.name, maxlength: 60, placeholder: ' ', oninput: e => { d.name = e.target.value; } }), tx('Например: YouTube детям')),
+      field(tx('Для каких устройств'), h('select', { onchange: e => { d.group = e.target.value; } },
+        S.cfg.groups.map(g => h('option', { value: g.id, selected: g.id === d.group ? 'selected' : null }, g.name + ' (' + tx('{0} устр.', g.hosts.length) + ')')))),
+      h('div', { class: 'checks' }, check(tx('Правило включено'), { checked: d.enabled, onchange: e => { d.enabled = e.target.checked; } }))),
+    h('section', {}, h('h2', {}, tx('Что считать')),
+      h('div', { class: 'seg-row' }, segmented([['apps', tx('Приложения и категории')], ['host', tx('Весь трафик')]], allTraffic ? 'host' : 'apps', v => setAllTraffic(v === 'host'), tx('Что считать'))),
       what),
-    h('section', {}, h('h2', {}, 'Лимиты в день'),
-      limitBlock('limit_min', 'Лимит времени', 'мин', { weekday: 120, weekend: 120 }, 1440, 5),
-      limitBlock('limit_mb', 'Лимит трафика', 'МБ', { weekday: 2048, weekend: 2048 }, 1048576, 256),
+    h('section', {}, h('h2', {}, tx('Лимиты в день')),
+      limitBlock('limit_min', tx('Лимит времени'), tx('мин'), { weekday: 120, weekend: 120 }, 1440, 5),
+      limitBlock('limit_mb', tx('Лимит трафика'), tx('МБ'), { weekday: 2048, weekend: 2048 }, 1048576, 256),
       h('p', { class: 'muted note' }, d.limit_min || d.limit_mb
-        ? (throttle ? 'Замедление включается' : 'Доступ закрывается') + ', когда исчерпан любой из лимитов. Трафик считается вместе: загрузка и отдача; 1 ГБ = 1024 МБ.'
-        : throttle ? 'Без лимитов устройства замедлены вне интервалов ниже, а без интервалов — постоянно.' : 'Без лимитов правило ограничивает только время суток (интервалы ниже).')),
-    h('section', {}, h('h2', {}, allTraffic ? 'Когда ограничение действует — замедлить устройства' : 'Когда ограничение действует'), actionBlock),
-    h('section', {}, h('h2', {}, throttle ? 'Когда без замедления' : 'Когда разрешено пользоваться'),
-      d.windows.length ? null : h('p', { class: 'muted note bottom' }, !throttle ? 'Весь день (в пределах лимита).'
-        : d.limit_min || d.limit_mb ? 'Весь день — пока не исчерпан лимит.' : 'Интервалов нет — устройства замедлены постоянно.'),
+        ? (throttle ? tx('Замедление включается, когда исчерпан любой из лимитов.') : tx('Доступ закрывается, когда исчерпан любой из лимитов.')) + ' ' + tx('Трафик считается вместе: загрузка и отдача; 1 ГБ = 1024 МБ.')
+        : throttle ? tx('Без лимитов устройства замедлены вне интервалов ниже, а без интервалов — постоянно.') : tx('Без лимитов правило ограничивает только время суток (интервалы ниже).'))),
+    h('section', {}, h('h2', {}, allTraffic ? tx('Когда ограничение действует — замедлить устройства') : tx('Когда ограничение действует')), actionBlock),
+    h('section', {}, h('h2', {}, throttle ? tx('Когда без замедления') : tx('Когда разрешено пользоваться')),
+      d.windows.length ? null : h('p', { class: 'muted note bottom' }, !throttle ? tx('Весь день (в пределах лимита).')
+        : d.limit_min || d.limit_mb ? tx('Весь день — пока не исчерпан лимит.') : tx('Интервалов нет — устройства замедлены постоянно.')),
       windowsEditor(d.windows, { days: DAYS.map(x => x[0]), from: '07:00', to: '22:00' })),
-    h('section', {}, h('h2', {}, 'Дополнительно'),
-      field('Порог активной минуты, КБ', h('input', { type: 'number', min: 1, step: 64, placeholder: ' ', value: d.threshold_bytes ? Math.round(d.threshold_bytes / 1024) : '', oninput: e => { const v = parseInt(e.target.value, 10); d.threshold_bytes = v > 0 ? v * 1024 : 0; } }),
-        'Пусто — общий порог из «Настроек»', 'narrow')),
+    h('section', {}, h('h2', {}, tx('Дополнительно')),
+      field(tx('Порог активной минуты, КБ'), h('input', { type: 'number', min: 1, step: 64, placeholder: ' ', value: d.threshold_bytes ? Math.round(d.threshold_bytes / 1024) : '', oninput: e => { const v = parseInt(e.target.value, 10); d.threshold_bytes = v > 0 ? v * 1024 : 0; } }),
+        tx('Пусто — общий порог из «Настроек»'), 'narrow')),
   ];
 }
 
@@ -687,19 +685,19 @@ async function runSearch(q, box) {
   if (!q) { box.hidden = true; box.replaceChildren(); return; }
   box.hidden = false;
   const cached = CAT.search.get(q.toLowerCase());
-  if (!cached) box.replaceChildren(h('div', { class: 'muted', style: null }, 'Поиск…'));
+  if (!cached) box.replaceChildren(h('div', { class: 'muted', style: null }, tx('Поиск…')));
   let items;
   try { items = cached || await searchApps(q); } catch (e) { box.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
   if (seq !== searchSeq) return;
   const d = S.draft;
   if (!d) return;
-  if (!items.length) { box.replaceChildren(h('div', { class: 'muted' }, 'Ничего не найдено')); return; }
+  if (!items.length) { box.replaceChildren(h('div', { class: 'muted' }, tx('Ничего не найдено'))); return; }
   box.replaceChildren(...items.map(it => {
     const added = d.targets.some(t => t.kind === it.kind && t.id === it.id);
     const inCategory = it.group_id && d.targets.some(t => t.kind === 'group' && t.id === it.group_id);
     return h('button', {
       type: 'button', disabled: added || inCategory,
-      title: inCategory ? 'Категория уже выбрана — приложение учитывается в ней' : null,
+      title: inCategory ? tx('Категория уже выбрана — приложение учитывается в ней') : null,
       onclick: () => {
         const t = { kind: it.kind, id: it.id, short: it.short };
         if (it.group_id) t.group = it.group_id;
@@ -707,7 +705,7 @@ async function runSearch(q, box) {
         render();
       },
     }, h('span', { class: 'grow' }, it.long || it.short),
-    h('span', { class: 'muted' }, inCategory ? `в категории «${it.group}»` : (it.group || '')), added ? '✓' : '');
+    h('span', { class: 'muted' }, inCategory ? tx('в категории «{0}»', it.group) : (it.group || '')), added ? '✓' : '');
   }));
 }
 
@@ -724,7 +722,7 @@ async function saveDraft() {
   const err = await saveConfig(c => {
     const i = c.rules.findIndex(x => x.id === d.id);
     if (i >= 0) c.rules[i] = d; else c.rules.push(d);
-  }, isNew ? 'Правило создано' : 'Правило сохранено');
+  }, isNew ? tx('Правило создано') : tx('Правило сохранено'));
   if (err) { S.draftErr = err; render(); return; }
   closeModal(); // clears the draft and renders the list
 }
@@ -734,13 +732,13 @@ const RANDOM_HINT = 'Случайный (частный) MAC: устройств
 
 function viewGroups() {
   const out = [
-    h('div', { class: 'page-head' }, h('h1', {}, 'Группы устройств'),
-      help('Правило действует на все устройства своей группы. Устройства берутся из списка клиентов роутера; одно устройство может входить в несколько групп.')),
-    h('p', { class: 'page-desc' }, 'Устройства, на которые действуют правила. Нажмите на карандаш рядом с названием группы, чтобы переименовать или удалить её.'),
-    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: newGroup }, ICON.plus(), 'Добавить группу')),
+    h('div', { class: 'page-head' }, h('h1', {}, tx('Группы устройств')),
+      help(tx('Правило действует на все устройства своей группы. Устройства берутся из списка клиентов роутера; одно устройство может входить в несколько групп.'))),
+    h('p', { class: 'page-desc' }, tx('Устройства, на которые действуют правила. Нажмите на карандаш рядом с названием группы, чтобы переименовать или удалить её.')),
+    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: newGroup }, ICON.plus(), tx('Добавить группу'))),
   ];
-  if (!S.hosts) out.push(h('p', { class: 'muted' }, 'Загрузка устройств…'));
-  if (!S.cfg.groups.length) out.push(h('div', { class: 'spacer' }, 'Групп пока нет'));
+  if (!S.hosts) out.push(h('p', { class: 'muted' }, tx('Загрузка устройств…')));
+  if (!S.cfg.groups.length) out.push(h('div', { class: 'spacer' }, tx('Групп пока нет')));
   for (const g of S.cfg.groups) out.push(groupBlock(g));
   return out;
 }
@@ -754,9 +752,9 @@ async function saveGroup(gid, mutate, msg) {
 
 // device cell: the online dot and the name, MAC (and a random-MAC warning) below
 function deviceCell(x) {
-  return h('td', {}, h('span', { class: 'devname' }, h('span', { class: 'dot' + (x.active ? ' on' : '') }), x.name || '(неизвестное устройство)'),
+  return h('td', {}, h('span', { class: 'devname' }, h('span', { class: 'dot' + (x.active ? ' on' : '') }), x.name || tx('(неизвестное устройство)')),
     h('span', { class: 'subline' }, x.mac + (x.ip ? ' · ' + x.ip : '')),
-    x.random_mac ? h('span', { class: 'subline warnline' }, '⚠ Случайный MAC') : null);
+    x.random_mac ? h('span', { class: 'subline warnline' }, tx('⚠ Случайный MAC')) : null);
 }
 
 function groupBlock(g) {
@@ -764,20 +762,20 @@ function groupBlock(g) {
   const rows = g.hosts.map(mac => {
     const x = S.hostByMac[mac] || { mac };
     return h('tr', {}, deviceCell(x),
-      h('td', { class: 'hide-sm' }, x.known === false ? 'роутер его сейчас не видит' : x.active ? 'в сети' : 'не в сети'),
+      h('td', { class: 'hide-sm' }, x.known === false ? tx('роутер его сейчас не видит') : x.active ? tx('в сети') : tx('не в сети')),
       h('td', { class: 'acts' }, h('button', {
-        class: 'btn small', onclick: () => saveGroup(g.id, gg => { gg.hosts = gg.hosts.filter(m => m !== mac); }, 'Устройство убрано из группы'),
-      }, 'Убрать')));
+        class: 'btn small', onclick: () => saveGroup(g.id, gg => { gg.hosts = gg.hosts.filter(m => m !== mac); }, tx('Устройство убрано из группы')),
+      }, tx('Убрать'))));
   });
   return h('section', { class: 'page-block' },
     h('div', { class: 'block-head' }, h('h3', {}, g.name),
-      h('button', { class: 'btn icon small', title: 'Переименовать или удалить группу', 'aria-label': `Изменить группу «${g.name}»`, onclick: () => editGroup(g.id) }, ICON.pencil())),
-    h('p', { class: 'block-desc muted' }, used.length ? 'Правила: ' + used.map(r => r.name).join(', ') : 'Не используется в правилах'),
-    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: () => addDevices(g.id) }, ICON.plus(), 'Добавить устройство')),
+      h('button', { class: 'btn icon small', title: tx('Переименовать или удалить группу'), 'aria-label': tx('Изменить группу «{0}»', g.name), onclick: () => editGroup(g.id) }, ICON.pencil())),
+    h('p', { class: 'block-desc muted' }, used.length ? tx('Правила: ') + used.map(r => r.name).join(', ') : tx('Не используется в правилах')),
+    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: () => addDevices(g.id) }, ICON.plus(), tx('Добавить устройство'))),
     g.hosts.length
-      ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Устройство'), h('th', { class: 'hide-sm' }, 'Состояние'), h('th', {}))), h('tbody', {}, rows))
-      : h('div', { class: 'spacer' }, 'В группе нет устройств'),
-    g.hosts.some(mac => (S.hostByMac[mac] || {}).random_mac) ? h('div', { class: 'banner hint' }, '⚠ ' + RANDOM_HINT) : null);
+      ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, tx('Устройство')), h('th', { class: 'hide-sm' }, tx('Состояние')), h('th', {}))), h('tbody', {}, rows))
+      : h('div', { class: 'spacer' }, tx('В группе нет устройств')),
+    g.hosts.some(mac => (S.hostByMac[mac] || {}).random_mac) ? h('div', { class: 'banner hint' }, '⚠ ' + tx(RANDOM_HINT)) : null);
 }
 
 // groupNameField: the name input of the "new group" and "edit group" dialogs; Enter saves
@@ -792,15 +790,15 @@ function newGroup() {
     const n = name.value.trim();
     if (!n) { name.focus(); return; }
     const id = newId('g');
-    err = await saveConfig(c => { c.groups.push({ id, name: n, hosts: [] }); }, 'Группа создана');
+    err = await saveConfig(c => { c.groups.push({ id, name: n, hosts: [] }); }, tx('Группа создана'));
     if (err) { if (MODAL) MODAL.refresh(); return; }
     addDevices(id); // a new group is filled right away
   };
   const name = groupNameField('', create);
-  openModal('Новая группа', () => [field('Название группы', name, 'Например: Дети, Гостиная')], () => [
+  openModal(tx('Новая группа'), () => [field(tx('Название группы'), name, tx('Например: Дети, Гостиная'))], () => [
     h('div', { class: 'err', role: 'alert' }, err),
-    h('button', { class: 'btn', onclick: closeModal }, 'Отмена'),
-    h('button', { class: 'btn primary', onclick: create }, 'Создать'),
+    h('button', { class: 'btn', onclick: closeModal }, tx('Отмена')),
+    h('button', { class: 'btn primary', onclick: create }, tx('Создать')),
   ], { compact: true });
   name.focus();
 }
@@ -814,25 +812,25 @@ function editGroup(gid) {
     const n = name.value.trim();
     if (!n) { name.focus(); return; }
     if (n === g.name) { closeModal(); return; }
-    done(await saveConfig(c => { c.groups.find(x => x.id === gid).name = n; }, 'Группа переименована'));
+    done(await saveConfig(c => { c.groups.find(x => x.id === gid).name = n; }, tx('Группа переименована')));
   };
   const name = groupNameField(g.name, save);
   openModal(g.name, () => {
     const used = S.cfg.rules.filter(r => r.group === gid);
-    return [field('Название группы', name),
+    return [field(tx('Название группы'), name),
       h('p', { class: 'muted note' }, used.length
-        ? `Правила группы: ${used.map(r => r.name).join(', ')}. Чтобы удалить группу, удалите эти правила или переведите их на другую группу.`
-        : 'Группа не используется в правилах.')];
+        ? tx('Правила группы: {0}. Чтобы удалить группу, удалите эти правила или переведите их на другую группу.', used.map(r => r.name).join(', '))
+        : tx('Группа не используется в правилах.'))];
   }, () => {
     const used = S.cfg.rules.some(r => r.group === gid);
     return [
       h('div', { class: 'err', role: 'alert' }, err),
       h('button', {
-        class: 'btn del', 'aria-label': 'Удалить группу', disabled: used, title: used ? 'Группа используется в правилах' : null,
-        onclick: async () => { if (confirm(`Удалить группу «${g.name}»?`)) done(await saveConfig(c => { c.groups = c.groups.filter(x => x.id !== gid); }, 'Группа удалена')); },
-      }, ICON.trash(), h('span', {}, 'Удалить группу')),
-      h('button', { class: 'btn', onclick: closeModal }, 'Отмена'),
-      h('button', { class: 'btn primary', onclick: save }, 'Сохранить'),
+        class: 'btn del', 'aria-label': tx('Удалить группу'), disabled: used, title: used ? tx('Группа используется в правилах') : null,
+        onclick: async () => { if (confirm(tx('Удалить группу «{0}»?', g.name))) done(await saveConfig(c => { c.groups = c.groups.filter(x => x.id !== gid); }, tx('Группа удалена'))); },
+      }, ICON.trash(), h('span', {}, tx('Удалить группу'))),
+      h('button', { class: 'btn', onclick: closeModal }, tx('Отмена')),
+      h('button', { class: 'btn primary', onclick: save }, tx('Сохранить')),
     ];
   }, { compact: true });
 }
@@ -846,21 +844,21 @@ function addDevices(gid) {
   const fill = () => {
     const g = S.cfg.groups.find(x => x.id === gid);
     if (!g) { list.replaceChildren(); return; }
-    if (!S.hosts) { list.replaceChildren(h('p', { class: 'muted' }, 'Загрузка устройств…')); return; }
+    if (!S.hosts) { list.replaceChildren(h('p', { class: 'muted' }, tx('Загрузка устройств…'))); return; }
     const q = filter.value.trim().toLowerCase();
     const cands = S.hosts.filter(x => x.known && !g.hosts.includes(x.mac) &&
       (!q || (x.name || '').toLowerCase().includes(q) || x.mac.includes(q) || (x.ip || '').includes(q))).slice(0, 50);
     list.replaceChildren(cands.length
-      ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Устройство'), h('th', {}))), h('tbody', {}, cands.map(x => h('tr', {}, deviceCell(x),
+      ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, tx('Устройство')), h('th', {}))), h('tbody', {}, cands.map(x => h('tr', {}, deviceCell(x),
         h('td', { class: 'acts' }, h('button', {
-          class: 'btn small', onclick: async () => { if (!await saveGroup(gid, gg => { if (!gg.hosts.includes(x.mac)) gg.hosts.push(x.mac); }, 'Устройство добавлено')) fill(); },
-        }, ICON.plus(), 'Добавить'))))))
-      : h('div', { class: 'spacer' }, q ? 'Нет подходящих устройств' : 'Все устройства роутера уже в группе'));
+          class: 'btn small', onclick: async () => { if (!await saveGroup(gid, gg => { if (!gg.hosts.includes(x.mac)) gg.hosts.push(x.mac); }, tx('Устройство добавлено'))) fill(); },
+        }, ICON.plus(), tx('Добавить')))))))
+      : h('div', { class: 'spacer' }, q ? tx('Нет подходящих устройств') : tx('Все устройства роутера уже в группе')));
   };
   filter.addEventListener('input', fill);
   if (!S.hosts) loadHosts().then(render);
-  openModal(`Устройства для «${g0.name}»`, () => { fill(); return [field('Поиск: имя, IP или MAC', filter), list]; },
-    () => [h('button', { class: 'btn primary', onclick: closeModal }, 'Готово')]);
+  openModal(tx('Устройства для «{0}»', g0.name), () => { fill(); return [field(tx('Поиск: имя, IP или MAC'), filter), list]; },
+    () => [h('button', { class: 'btn primary', onclick: closeModal }, tx('Готово'))]);
 }
 
 // ---------- History ----------
@@ -896,20 +894,20 @@ function swatch(color, cls) {
 function viewHistory() {
   const rules = S.cfg.rules;
   const head = [
-    h('div', { class: 'page-head' }, h('h1', {}, 'История')),
-    h('p', { class: 'page-desc' }, 'Сколько времени или трафика правило насчитало по дням. Завершённый день добавляется в полночь; линия лимита показывает текущие настройки правила.'),
+    h('div', { class: 'page-head' }, h('h1', {}, tx('История'))),
+    h('p', { class: 'page-desc' }, tx('Сколько времени или трафика правило насчитало по дням. Завершённый день добавляется в полночь; линия лимита показывает текущие настройки правила.')),
   ];
-  if (!rules.length) return [head, h('div', { class: 'spacer' }, 'Правил пока нет')];
+  if (!rules.length) return [head, h('div', { class: 'spacer' }, tx('Правил пока нет'))];
   if (!rules.some(r => r.id === S.histRule)) S.histRule = rules[0].id;
   const rule = rules.find(r => r.id === S.histRule);
   const traffic = S.histMetric === 'traffic';
   const controls = h('div', { class: 'field-row filters' },
-    field('Правило', h('select', { onchange: e => { S.histRule = e.target.value; render(); } },
+    field(tx('Правило'), h('select', { onchange: e => { S.histRule = e.target.value; render(); } },
       rules.map(r => h('option', { value: r.id, selected: r.id === S.histRule ? 'selected' : null }, r.name)))),
-    field('Период', h('select', { onchange: e => { S.histDays = +e.target.value; loadHistory(); } },
-      [7, 30, 90].map(n => h('option', { value: n, selected: n === S.histDays ? 'selected' : null }, `${n} дней`)))),
-    segmented([['time', 'Время'], ['traffic', 'Трафик']], traffic ? 'traffic' : 'time', v => { S.histMetric = v; render(); }, 'Величина'));
-  if (!S.history) return [head, controls, h('div', { class: 'spacer' }, 'Загрузка…')];
+    field(tx('Период'), h('select', { onchange: e => { S.histDays = +e.target.value; loadHistory(); } },
+      [7, 30, 90].map(n => h('option', { value: n, selected: n === S.histDays ? 'selected' : null }, tx('{0} дней', n))))),
+    segmented([['time', tx('Время')], ['traffic', tx('Трафик')]], traffic ? 'traffic' : 'time', v => { S.histMetric = v; render(); }, tx('Величина')));
+  if (!S.history) return [head, controls, h('div', { class: 'spacer' }, tx('Загрузка…'))];
 
   // the limit line follows the current settings; none when the rule has no such limit
   const lim = traffic ? rule.limit_mb : rule.limit_min;
@@ -928,20 +926,20 @@ function viewHistory() {
   return [head, controls,
     h('div', { class: 'chart-wrap' },
       chart(rows, traffic ? BYTES_AXIS : MINUTES_AXIS),
-      statBox('В среднем за день', closed ? fmt(total / closed) : '—',
-        closed ? `${rule.name}, за ${closed} дн.` : 'Завершённых дней пока нет — история пополняется в полночь.', [
-          statItem(swatch(), traffic ? 'Трафик за день' : 'Время за день'),
-          statItem(swatch(null, 'partial'), 'Сегодня (идёт)', fmt(today.value)),
-          lim ? statItem(h('span', { class: 'sw' }), 'Лимит', traffic ? `${fmtMB(lim.weekday)} / ${fmtMB(lim.weekend)}` : `${fmtMin(lim.weekday)} / ${fmtMin(lim.weekend)}`) : null,
+      statBox(tx('В среднем за день'), closed ? fmt(total / closed) : '—',
+        closed ? tx('{0}, за {1} дн.', rule.name, closed) : tx('Завершённых дней пока нет — история пополняется в полночь.'), [
+          statItem(swatch(), traffic ? tx('Трафик за день') : tx('Время за день')),
+          statItem(swatch(null, 'partial'), tx('Сегодня (идёт)'), fmt(today.value)),
+          lim ? statItem(h('span', { class: 'sw' }), tx('Лимит'), traffic ? `${fmtMB(lim.weekday)} / ${fmtMB(lim.weekend)}` : `${fmtMin(lim.weekday)} / ${fmtMin(lim.weekend)}`) : null,
         ].filter(Boolean),
       )),
     h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'День'), h('th', { class: 'num' }, traffic ? 'Трафик' : 'Время'), h('th', { class: 'hide-sm' }, 'По устройствам'))),
+      h('thead', {}, h('tr', {}, h('th', {}, tx('День')), h('th', { class: 'num' }, traffic ? tx('Трафик') : tx('Время')), h('th', { class: 'hide-sm' }, tx('По устройствам')))),
       h('tbody', {}, rows.slice().reverse().map(r => {
         const hosts = Object.entries(r.hosts).filter(([, m]) => m > 0).map(([mac, m]) => `${hostName(mac)}: ${fmt(m)}`).join(', ') || '—';
         return h('tr', {},
-          h('td', {}, fmtDate(r.date), r.partial ? h('span', { class: 'subline' }, 'сегодня, идёт') : null, h('span', { class: 'subline show-sm' }, hosts)),
-          h('td', { class: 'num' }, fmt(r.value), r.limit != null ? h('span', { class: 'subline' }, 'из ' + fmt(r.limit)) : null),
+          h('td', {}, fmtDate(r.date), r.partial ? h('span', { class: 'subline' }, tx('сегодня, идёт')) : null, h('span', { class: 'subline show-sm' }, hosts)),
+          h('td', { class: 'num' }, fmt(r.value), r.limit != null ? h('span', { class: 'subline' }, tx('из ') + fmt(r.limit)) : null),
           h('td', { class: 'hide-sm' }, hosts));
       }))),
   ];
@@ -963,7 +961,7 @@ async function loadJournal() {
   if (S.tab === 'journal') render();
 }
 
-function fmtClock(unix) { return new Date(unix * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }); }
+function fmtClock(unix) { return new Date(unix * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }); }
 function localDate(unix) {
   const d = new Date(unix * 1000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -972,49 +970,49 @@ function localDate(unix) {
 function lasted(e) {
   if (!e.since) return '';
   const d = localDate(e.since);
-  return `действовало ${fmtMin((e.at - e.since) / 60)}, с ${fmtClock(e.since)}` + (d !== localDate(e.at) ? ' ' + fmtDate(d) : '');
+  return tx('действовало {0}, с {1}', fmtMin((e.at - e.since) / 60), fmtClock(e.since)) + (d !== localDate(e.at) ? ' ' + fmtDate(d) : '');
 }
 
 // journalEvent: the status chip and the explanation lines of one entry
 function journalEvent(e) {
   if (e.kind === 'qos') {
-    if (e.event === 'off') return [h('span', { class: 'chip status good' }, 'Прежний приоритет'), QOS_CAUSE[e.cause] || '', lasted(e)];
-    return [h('span', { class: 'chip status warn' }, 'Приоритет ' + qosPrio(e.priority)),
-      e.event === 'change' ? 'Было: ' + qosPrio(e.prev_priority) : 'Начался интервал расписания'];
+    if (e.event === 'off') return [h('span', { class: 'chip status good' }, tx('Прежний приоритет')), tx(QOS_CAUSE[e.cause] || ''), lasted(e)];
+    return [h('span', { class: 'chip status warn' }, tx('Приоритет {0}', qosPrio(e.priority))),
+      e.event === 'change' ? tx('Было: ') + qosPrio(e.prev_priority) : tx('Начался интервал расписания')];
   }
   const throttle = e.action === 'throttle';
-  if (e.event === 'off') return [h('span', { class: 'chip status good' }, throttle ? 'Скорость восстановлена' : 'Разблокировано'), RULE_CAUSE[e.cause] || '', lasted(e)];
-  const chip = throttle ? h('span', { class: 'chip status warn' }, 'Замедлено') : h('span', { class: 'chip status bad' }, 'Заблокировано');
-  const why = e.event === 'change' ? `${REASON[e.prev] || e.prev} → ${REASON[e.reason] || e.reason}` : REASON[e.reason] || e.reason;
-  return [chip, why, throttle && e.throttle_kbps ? 'скорость ' + throttleText(e.throttle_kbps) : ''];
+  if (e.event === 'off') return [h('span', { class: 'chip status good' }, throttle ? tx('Скорость восстановлена') : tx('Разблокировано')), tx(RULE_CAUSE[e.cause] || ''), lasted(e)];
+  const chip = throttle ? h('span', { class: 'chip status warn' }, tx('Замедлено')) : h('span', { class: 'chip status bad' }, tx('Заблокировано'));
+  const why = e.event === 'change' ? `${tx(REASON[e.prev] || e.prev)} → ${tx(REASON[e.reason] || e.reason)}` : tx(REASON[e.reason] || e.reason);
+  return [chip, why, throttle && e.throttle_kbps ? tx('скорость ') + throttleText(e.throttle_kbps) : ''];
 }
 
 function viewJournal() {
   const days = S.journal ? S.journal.days : 7;
   const head = [
-    h('div', { class: 'page-head' }, h('h1', {}, 'Журнал')),
-    h('p', { class: 'page-desc' }, `Когда срабатывали правила и расписания приоритетов за последние ${days} дней: что было заблокировано или замедлено, почему и когда снято. Более старые записи удаляются.`),
+    h('div', { class: 'page-head' }, h('h1', {}, tx('Журнал'))),
+    h('p', { class: 'page-desc' }, tx('Когда срабатывали правила и расписания приоритетов за последние {0} дней: что было заблокировано или замедлено, почему и когда снято. Более старые записи удаляются.', days)),
   ];
-  if (!S.journal) return [head, h('div', { class: 'spacer' }, 'Загрузка…')];
+  if (!S.journal) return [head, h('div', { class: 'spacer' }, tx('Загрузка…'))];
   const entries = S.journal.entries;
   // a rule removed from the settings keeps the name it had
   const names = new Map(S.cfg.rules.map(r => [r.id, r.name]));
-  for (const e of entries) if (e.kind === 'rule' && !names.has(e.rule)) names.set(e.rule, e.name + ' (удалено)');
-  const opts = [['', 'Все записи'], ...[...names].map(([id, name]) => ['rule:' + id, name])];
-  if ((S.cfg.qos || []).length || entries.some(e => e.kind === 'qos')) opts.push(['qos', 'Приоритеты IntelliQoS']);
+  for (const e of entries) if (e.kind === 'rule' && !names.has(e.rule)) names.set(e.rule, e.name + tx(' (удалено)'));
+  const opts = [['', tx('Все записи')], ...[...names].map(([id, name]) => ['rule:' + id, name])];
+  if ((S.cfg.qos || []).length || entries.some(e => e.kind === 'qos')) opts.push(['qos', tx('Приоритеты IntelliQoS')]);
   if (!opts.some(([v]) => v === S.jrFilter)) S.jrFilter = '';
   const controls = h('div', { class: 'field-row filters' },
-    field('Показать', h('select', { onchange: e => { S.jrFilter = e.target.value; render(); } },
+    field(tx('Показать'), h('select', { onchange: e => { S.jrFilter = e.target.value; render(); } },
       opts.map(([v, t]) => h('option', { value: v, selected: v === S.jrFilter ? 'selected' : null }, t)))));
   const shown = entries.filter(e => !S.jrFilter || (S.jrFilter === 'qos' ? e.kind === 'qos' : e.kind === 'rule' && 'rule:' + e.rule === S.jrFilter));
   if (!shown.length) {
-    return [head, controls, h('div', { class: 'spacer' }, entries.length ? 'Для выбранного записей нет' : 'Записей пока нет: правила и расписания ещё не срабатывали')];
+    return [head, controls, h('div', { class: 'spacer' }, entries.length ? tx('Для выбранного записей нет') : tx('Записей пока нет: правила и расписания ещё не срабатывали'))];
   }
 
   const event = e => {
     const [chip, ...notes] = journalEvent(e);
     return [chip, h('span', { class: 'subline' }, notes.filter(Boolean).join(' · ')),
-      e.dry_run ? h('span', { class: 'subline warnline' }, 'Режим наблюдения: на роутере не применялось') : null];
+      e.dry_run ? h('span', { class: 'subline warnline' }, tx('Режим наблюдения: на роутере не применялось')) : null];
   };
   const rows = [];
   let day = '';
@@ -1024,15 +1022,15 @@ function viewJournal() {
       day = d;
       rows.push(h('tr', { class: 'dayrow' }, h('td', { colspan: 3 }, fmtDate(d))));
     }
-    const name = e.kind === 'qos' ? (QOS_CAT[e.category] || [e.category])[0] : names.get(e.rule) || e.name;
-    const where = e.kind === 'qos' ? 'приоритет IntelliQoS, вся сеть' : groupName(e.group);
+    const name = e.kind === 'qos' ? qosName(e.category) : names.get(e.rule) || e.name;
+    const where = e.kind === 'qos' ? tx('приоритет IntelliQoS, вся сеть') : groupName(e.group);
     rows.push(h('tr', {},
       h('td', { class: 'nowrap jr-time' }, fmtClock(e.at)),
       h('td', {}, name, h('span', { class: 'subline' }, where), h('div', { class: 'show-sm jr-event' }, event(e))),
       h('td', { class: 'hide-sm' }, h('div', { class: 'jr-event' }, event(e)))));
   }
   return [head, controls, h('table', { class: 'journal' },
-    h('thead', {}, h('tr', {}, h('th', {}, 'Время'), h('th', {}, 'Правило'), h('th', { class: 'hide-sm' }, 'Событие'))),
+    h('thead', {}, h('tr', {}, h('th', {}, tx('Время')), h('th', {}, tx('Правило')), h('th', { class: 'hide-sm' }, tx('Событие')))),
     h('tbody', {}, rows))];
 }
 
@@ -1040,7 +1038,7 @@ function viewJournal() {
 // Axes of the history chart: nice top value, grid step and tick label.
 const MINUTES_AXIS = {
   fmt: fmtMin, label: 'Минуты по дням',
-  scale(maxV) { const top = Math.ceil(Math.max(60, maxV) / 60) * 60; return { top, step: top <= 240 ? 60 : top <= 600 ? 120 : 240, tick: v => v / 60 + ' ч' }; },
+  scale(maxV) { const top = Math.ceil(Math.max(60, maxV) / 60) * 60; return { top, step: top <= 240 ? 60 : top <= 600 ? 120 : 240, tick: v => v / 60 + tx(' ч') }; },
 };
 const BYTES_AXIS = {
   fmt: fmtBytes, label: 'Трафик по дням',
@@ -1082,7 +1080,7 @@ function chart(rows, axis) {
       class: 'hit', x: lx0, y: padT, width: slot, height: plotH,
       onmouseenter: () => {
         mark.classList.add('hover');
-        tip.replaceChildren(h('div', {}, h('b', {}, fmtDate(r.date)), r.partial ? ' (идёт)' : ''), h('div', {}, axis.fmt(r.value) + (r.limit != null ? ` из ${axis.fmt(r.limit)}` : '')));
+        tip.replaceChildren(h('div', {}, h('b', {}, fmtDate(r.date)), r.partial ? tx(' (идёт)') : ''), h('div', {}, axis.fmt(r.value) + (r.limit != null ? ' ' + tx('из {0}', axis.fmt(r.limit)) : '')));
         tip.hidden = false;
         const box = wrap.getBoundingClientRect(), k = box.width / W;
         tip.style.left = Math.min(box.width - 150, Math.max(0, (lx0 + slot / 2) * k - 60)) + 'px';
@@ -1101,7 +1099,7 @@ function chart(rows, axis) {
     }
   });
   if (limitPath) g.push(s('path', { class: 'limit', d: limitPath }));
-  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': axis.label + '; точные значения — в таблице ниже' }, g);
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': tx(axis.label) + tx('; точные значения — в таблице ниже') }, g);
   wrap.append(svg, tip);
   return wrap;
 }
@@ -1156,28 +1154,28 @@ function assignSlots(series) {
 function seriesColor(key) { return key === 'other' ? 'var(--c-other)' : `var(--c${(TR.slots[key] % TR_SLOTS) + 1})`; }
 
 // fmtMB: a limit in MB as entered ("2 ГБ", "1536 МБ").
-function fmtMB(mb) { return mb % 1024 === 0 ? `${mb / 1024} ГБ` : `${mb} МБ`; }
+function fmtMB(mb) { return mb % 1024 === 0 ? tx('{0} ГБ', mb / 1024) : tx('{0} МБ', mb); }
 
 function fmtBytes(n) {
-  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  const u = [tx('Б'), tx('КБ'), tx('МБ'), tx('ГБ'), tx('ТБ')];
   let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return (i && n < 10 ? n.toFixed(1) : Math.round(n)).toString().replace('.', ',') + ' ' + u[i];
+  return dec(i && n < 10 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
 }
 function fmtRate(bytes, step) {
   let v = bytes * 8 / step;
-  const u = ['бит/с', 'кбит/с', 'Мбит/с', 'Гбит/с'];
+  const u = [tx('бит/с'), tx('кбит/с'), tx('Мбит/с'), tx('Гбит/с')];
   let i = 0;
   while (v >= 1000 && i < u.length - 1) { v /= 1000; i++; }
-  return (i && v < 10 ? v.toFixed(1) : Math.round(v)).toString().replace('.', ',') + ' ' + u[i];
+  return dec(i && v < 10 ? v.toFixed(1) : Math.round(v)) + ' ' + u[i];
 }
 function fmtClock(sec, withSec) {
-  return new Date(sec * 1000).toLocaleTimeString('ru-RU', withSec ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+  return new Date(sec * 1000).toLocaleTimeString(locale(), withSec ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
 }
 
 function segmented(items, current, onpick, label) {
   return h('div', { class: 'seg', role: 'group', 'aria-label': label },
-    items.map(([v, text]) => h('button', { type: 'button', 'aria-pressed': String(v === current), onclick: () => { if (v !== current) onpick(v); } }, text)));
+    items.map(([v, text]) => h('button', { type: 'button', 'aria-pressed': String(v === current), onclick: () => { if (v !== current) onpick(v); } }, tx(text))));
 }
 
 function viewTraffic() {
@@ -1188,35 +1186,34 @@ function viewTraffic() {
     return [h('option', { value: '' }, all), items.map(o => h('option', { value: o.id, selected: o.id === cur ? 'selected' : null }, o.name))];
   };
   const head = [
-    h('div', { class: 'page-head' }, h('h1', {}, 'Трафик')),
-    h('p', { class: 'page-desc' }, 'Трафик приложений на устройствах сети по данным классификатора роутера: входящий и исходящий вместе. '
-      + 'Последний столбец графика — текущий интервал, он ещё заполняется.'),
+    h('div', { class: 'page-head' }, h('h1', {}, tx('Трафик'))),
+    h('p', { class: 'page-desc' }, tx('Трафик приложений на устройствах сети по данным классификатора роутера: входящий и исходящий вместе. Последний столбец графика — текущий интервал, он ещё заполняется.')),
     h('div', { class: 'toolbar pickers' },
-      segmented(TR_BY, TR.by, v => setTraffic({ by: v, app: v === 'group' ? '' : TR.app }), 'Разбивка'),
-      segmented([[false, 'Трафик'], [true, 'Скорость']], TR.speed, v => { TR.speed = v; render(); }, 'Величина'),
-      segmented(TR_RANGES, TR.range, v => setTraffic({ range: v }), 'Период')),
+      segmented(TR_BY, TR.by, v => setTraffic({ by: v, app: v === 'group' ? '' : TR.app }), tx('Разбивка')),
+      segmented([[false, tx('Трафик')], [true, tx('Скорость')]], TR.speed, v => { TR.speed = v; render(); }, tx('Величина')),
+      segmented(TR_RANGES, TR.range, v => setTraffic({ range: v }), tx('Период'))),
     h('div', { class: 'field-row filters' },
-      field('Устройство', h('select', { onchange: e => setTraffic({ mac: e.target.value }) }, opts(d && d.hosts, TR.mac, 'Все устройства'))),
-      field('Категория', h('select', { onchange: e => pickTrafficGroup(e.target.value) }, opts(d && d.groups, TR.group, 'Все категории'))),
-      field('Приложение', h('select', {
-        disabled: TR.by === 'group', title: TR.by === 'group' ? 'В разбивке по категориям приложение не выбирается' : null, onchange: e => setTraffic({ app: e.target.value }),
-      }, opts(d && d.apps && d.apps.filter(o => !TR.group || o.group === TR.group), TR.app, TR.group ? 'Все приложения категории' : 'Все приложения'))),
-      (TR.mac || TR.app || TR.group) ? h('button', { class: 'btn', onclick: () => setTraffic({ mac: '', app: '', group: '' }) }, 'Сбросить') : null),
+      field(tx('Устройство'), h('select', { onchange: e => setTraffic({ mac: e.target.value }) }, opts(d && d.hosts, TR.mac, tx('Все устройства')))),
+      field(tx('Категория'), h('select', { onchange: e => pickTrafficGroup(e.target.value) }, opts(d && d.groups, TR.group, tx('Все категории')))),
+      field(tx('Приложение'), h('select', {
+        disabled: TR.by === 'group', title: TR.by === 'group' ? tx('В разбивке по категориям приложение не выбирается') : null, onchange: e => setTraffic({ app: e.target.value }),
+      }, opts(d && d.apps && d.apps.filter(o => !TR.group || o.group === TR.group), TR.app, TR.group ? tx('Все приложения категории') : tx('Все приложения')))),
+      (TR.mac || TR.app || TR.group) ? h('button', { class: 'btn', onclick: () => setTraffic({ mac: '', app: '', group: '' }) }, tx('Сбросить')) : null),
   ];
 
-  if (TR.err) return [head, h('div', { class: 'banner bad' }, 'Трафик: ' + TR.err)];
-  if (!d) return [head, h('div', { class: 'spacer' }, 'Загрузка…')];
-  if (!d.series.length || !d.rows) return [head, h('div', { class: 'spacer' }, 'За выбранный период трафика нет')];
+  if (TR.err) return [head, h('div', { class: 'banner bad' }, tx('Трафик: ') + TR.err)];
+  if (!d) return [head, h('div', { class: 'spacer' }, tx('Загрузка…'))];
+  if (!d.series.length || !d.rows) return [head, h('div', { class: 'spacer' }, tx('За выбранный период трафика нет'))];
 
   const notes = [];
-  if (d.truncated) notes.push('Пар «устройство + приложение» слишком много: показаны недавно активные.');
-  if (d.failed) notes.push(`${d.failed} запрос(ов) к роутеру не удались — часть трафика не показана.`);
+  if (d.truncated) notes.push(tx('Пар «устройство + приложение» слишком много: показаны недавно активные.'));
+  if (d.failed) notes.push(tx('{0} запрос(ов) к роутеру не удались — часть трафика не показана.', d.failed));
   return [head,
     notes.length ? h('div', { class: 'banner hint' }, notes.join(' ')) : null,
     h('div', { class: 'chart-wrap' },
       trafficChart(d),
-      statBox(`Всего за ${TR_RANGES.find(r => r[0] === d.range)[1]}`, fmtBytes(d.total),
-        TR.loading ? 'обновление…' : 'обновлено ' + fmtClock(d.now, true), trafficLegend(d))),
+      statBox(tx('Всего за {0}', tx(TR_RANGES.find(r => r[0] === d.range)[1])), fmtBytes(d.total),
+        TR.loading ? tx('обновление…') : tx('обновлено ') + fmtClock(d.now, true), trafficLegend(d))),
     trafficTable(d),
   ];
 }
@@ -1229,7 +1226,7 @@ function trafficLegend(d) {
     const go = x.key === 'other' ? null
       : d.by === 'group' ? () => setTraffic({ group: id, app: '', by: 'app' })
         : d.by === 'host' ? () => setTraffic({ mac: x.key, by: 'app' }) : () => setTraffic({ app: id, by: 'host' });
-    return statItem(swatch(seriesColor(x.key)), go ? h('button', { type: 'button', class: 'linkbtn', onclick: go }, x.name) : x.name, fmtBytes(x.total));
+    return statItem(swatch(seriesColor(x.key)), go ? h('button', { type: 'button', class: 'linkbtn', onclick: go }, tsrv(x.name)) : tsrv(x.name), fmtBytes(x.total));
   });
 }
 
@@ -1242,8 +1239,8 @@ function trafficTable(d) {
   const link = (text, go) => go ? h('button', { type: 'button', class: 'linkbtn', onclick: go }, text) : text;
   return [h('table', { class: 'pairs' },
     h('thead', {}, h('tr', {},
-      h('th', {}, group ? 'Категория' : 'Приложение'), h('th', {}, 'Устройство'),
-      h('th', { class: 'num' }, 'Трафик'), h('th', { class: 'num hide-sm' }, 'Доля'))),
+      h('th', {}, group ? tx('Категория') : tx('Приложение')), h('th', {}, tx('Устройство')),
+      h('th', { class: 'num' }, tx('Трафик')), h('th', { class: 'num hide-sm' }, tx('Доля')))),
     h('tbody', {}, rows.map(r => {
       const id = r.key.split('/')[1];
       const appGo = group ? () => setTraffic({ group: id, app: '', by: 'app' })
@@ -1258,8 +1255,8 @@ function trafficTable(d) {
         h('td', { class: 'num hide-sm' }, share));
     }))),
   d.rows.length > TR_ROWS ? h('div', { class: 'toolbar table-more' }, h('button', { class: 'btn small', onclick: () => { TR.allRows = !TR.allRows; render(); } },
-    TR.allRows ? 'Свернуть' : `Показать все (${d.rows.length})`)) : null,
-  h('p', { class: 'muted note table-note' }, group ? 'Нажмите на категорию, чтобы увидеть её приложения, или на устройство — его трафик по категориям.' : 'Нажмите на приложение или устройство, чтобы показать только его.')];
+    TR.allRows ? tx('Свернуть') : tx('Показать все ({0})', d.rows.length))) : null,
+  h('p', { class: 'muted note table-note' }, group ? tx('Нажмите на категорию, чтобы увидеть её приложения, или на устройство — его трафик по категориям.') : tx('Нажмите на приложение или устройство, чтобы показать только его.'))];
 }
 
 // trafficChart draws stacked bars per bin (largest series at the base) with a per-bin hover tooltip.
@@ -1318,11 +1315,11 @@ function trafficChart(d) {
         const rows = segs.slice().reverse().map(sg => {
           const sq = h('span', { class: 'sq' });
           sq.style.background = seriesColor(sg.ser.key);
-          return h('div', { class: 'tiprow' }, sq, h('span', { class: 'grow' }, sg.ser.name), h('b', {}, fmt(sg.v)));
+          return h('div', { class: 'tiprow' }, sq, h('span', { class: 'grow' }, tsrv(sg.ser.name)), h('b', {}, fmt(sg.v)));
         });
         tip.replaceChildren(
-          h('div', {}, h('b', {}, `${fmtClock(t0, step < 60)}–${fmtClock(t0 + step, step < 60)}`), partial ? ' (идёт)' : ''),
-          h('div', { class: 'muted' }, rows.length ? 'Всего ' + fmt(stacks[i]) : 'Трафика нет'), ...rows);
+          h('div', {}, h('b', {}, `${fmtClock(t0, step < 60)}–${fmtClock(t0 + step, step < 60)}`), partial ? tx(' (идёт)') : ''),
+          h('div', { class: 'muted' }, rows.length ? tx('Всего ') + fmt(stacks[i]) : tx('Трафика нет')), ...rows);
         tip.hidden = false;
         // beside the bar, on the side with room for the tooltip's real width
         const box = wrap.getBoundingClientRect(), k = box.width / W, cx = (x0 + slot / 2) * k, tw = tip.offsetWidth;
@@ -1336,7 +1333,7 @@ function trafficChart(d) {
     // the newest label ends at the chart's edge instead of running over it
     if ((n - 1 - i) % every === 0) g.push(s('text', { class: 'axis', x: partial ? x0 + slot : x0 + slot / 2, y: H - 6, 'text-anchor': partial ? 'end' : 'middle' }, fmtClock(t0, step < 60)));
   }
-  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Трафик по интервалам; итоги — в таблице ниже' }, g);
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': tx('Трафик по интервалам; итоги — в таблице ниже') }, g);
   wrap.append(svg, tip);
   return wrap;
 }
@@ -1367,13 +1364,13 @@ async function saveSettings() {
   const f = S.sform, lan = (S.status && S.status.lan) || {}, cur = S.cfg.lan_listen || 'auto';
   const next = lanValue(f);
   const fail = msg => { f.err = msg; render(); };
-  if (f.lanOn && f.ip !== 'auto' && (!/^\d+$/.test(f.port) || +f.port < 1 || +f.port > 65535)) { fail('Укажите порт от 1 до 65535'); return; }
+  if (f.lanOn && f.ip !== 'auto' && (!/^\d+$/.test(f.port) || +f.port < 1 || +f.port > 65535)) { fail(tx('Укажите порт от 1 до 65535')); return; }
   const here = lan.addr && location.host === lan.addr;
-  if (here && next !== cur && !confirm(`Страница открыта по адресу ${lan.addr}. После сохранения он может перестать работать. Продолжить?`)) return;
+  if (here && next !== cur && !confirm(tx('Страница открыта по адресу {0}. После сохранения он может перестать работать. Продолжить?', lan.addr))) return;
   const err = await saveConfig(c => {
     c.poll_interval_sec = f.poll; c.active_threshold_bytes = f.thr * 1024; c.ntce_autorecover = f.rec;
     if (next !== cur) c.lan_listen = next;
-  }, 'Настройки сохранены');
+  }, tx('Настройки сохранены'));
   if (err) { fail(err); return; }
   S.sform = null;
   render();
@@ -1396,33 +1393,33 @@ function lanBlock(f) {
   const lan = (S.status && S.status.lan) || {}, addrs = S.lanAddrs || [], cur = S.cfg.lan_listen || 'auto';
   const home = addrs.find(a => a.interface === 'br0');
   let state;
-  if (cur === 'off') state = h('span', { class: 'muted' }, 'Выключено: страница открывается только по адресу KeenDNS.');
-  else if (lan.addr && !lan.error) state = [h('span', { class: 'chip status good' }, 'работает'), h('a', { href: `http://${lan.addr}/` }, `http://${lan.addr}`)];
+  if (cur === 'off') state = h('span', { class: 'muted' }, tx('Выключено: страница открывается только по адресу KeenDNS.'));
+  else if (lan.addr && !lan.error) state = [h('span', { class: 'chip status good' }, tx('работает')), h('a', { href: `http://${lan.addr}/` }, `http://${lan.addr}`)];
   else {
-    state = [h('span', { class: 'chip status bad' }, 'не работает'), h('span', { class: 'muted' }, lan.error || 'адрес не занят'),
+    state = [h('span', { class: 'chip status bad' }, tx('не работает')), h('span', { class: 'muted' }, tsrv(lan.error) || tx('адрес не занят')),
       h('button', {
         class: 'btn small', onclick: async () => {
-          const err = await saveConfig(c => { c.lan_listen = cur; }, 'Адрес открывается заново');
+          const err = await saveConfig(c => { c.lan_listen = cur; }, tx('Адрес открывается заново'));
           if (err) toast(err, true);
         },
-      }, 'Повторить')];
+      }, tx('Повторить'))];
   }
-  const choices = [{ value: 'auto', label: home ? `Автоматически — ${home.ip} (br0)` : 'Автоматически (br0)' }, ...addrs.map(a => ({ value: a.ip, label: `${a.ip} (${a.interface})` }))];
+  const choices = [{ value: 'auto', label: home ? tx('Автоматически — {0} (br0)', home.ip) : tx('Автоматически (br0)') }, ...addrs.map(a => ({ value: a.ip, label: `${a.ip} (${a.interface})` }))];
   if (f.ip !== 'auto' && !addrs.some(a => a.ip === f.ip)) choices.push({ value: f.ip, label: `${f.ip} (?)` });
-  return settingsBlock('Доступ из домашней сети',
-    'Страница по IP роутера, без KeenDNS: http://<адрес>:<порт>. Вход — та же форма. Соединение без шифрования, установка как приложения по такому адресу недоступна.',
+  return settingsBlock(tx('Доступ из домашней сети'),
+    tx('Страница по IP роутера, без KeenDNS: http://<адрес>:<порт>. Вход — та же форма. Соединение без шифрования, установка как приложения по такому адресу недоступна.'),
     h('div', { class: 'lan-state' }, state),
-    checkItem('Открывать по IP роутера', null, { checked: f.lanOn, onchange: e => { f.lanOn = e.target.checked; render(); } }),
-    field('Адрес роутера', h('select', { disabled: !f.lanOn, onchange: e => { f.ip = e.target.value; render(); } },
+    checkItem(tx('Открывать по IP роутера'), null, { checked: f.lanOn, onchange: e => { f.lanOn = e.target.checked; render(); } }),
+    field(tx('Адрес роутера'), h('select', { disabled: !f.lanOn, onchange: e => { f.ip = e.target.value; render(); } },
       choices.map(o => h('option', { value: o.value, selected: o.value === f.ip ? 'selected' : null }, o.label)))),
-    field('Порт', h('input', {
+    field(tx('Порт'), h('input', {
       type: 'number', min: 1, max: 65535, value: f.ip === 'auto' ? 8091 : f.port, disabled: !f.lanOn || f.ip === 'auto',
       oninput: e => { f.port = e.target.value.trim(); syncSaveBar(); },
     }), null, 'narrow'));
 }
 
 // ---------- Settings: IntelliQoS priorities on a schedule (config "qos") ----------
-function qosName(cat) { return (QOS_CAT[cat] || [cat])[0]; }
+function qosName(cat) { return QOS_CAT[cat] ? tx(QOS_CAT[cat][0]) : cat; }
 function saveQosList(mutate, msg) {
   return saveConfig(c => { c.qos = c.qos || []; mutate(c.qos); if (!c.qos.length) delete c.qos; }, msg);
 }
@@ -1430,10 +1427,10 @@ function saveQosList(mutate, msg) {
 function qosBlock() {
   const list = S.cfg.qos || [];
   const free = Object.keys(QOS_CAT).filter(c => !list.some(q => q.category === c));
-  const toggle = q => noRowClick(h('label', { class: 'switch', title: q.enabled ? 'Расписание включено' : 'Расписание выключено' }, h('input', {
-    type: 'checkbox', checked: q.enabled, 'aria-label': `Расписание «${qosName(q.category)}» включено`, onchange: async e => {
+  const toggle = q => noRowClick(h('label', { class: 'switch', title: q.enabled ? tx('Расписание включено') : tx('Расписание выключено') }, h('input', {
+    type: 'checkbox', checked: q.enabled, 'aria-label': tx('Расписание «{0}» включено', qosName(q.category)), onchange: async e => {
       const on = e.target.checked;
-      const err = await saveQosList(x => { x.find(y => y.category === q.category).enabled = on; }, on ? 'Расписание включено' : 'Расписание выключено');
+      const err = await saveQosList(x => { x.find(y => y.category === q.category).enabled = on; }, on ? tx('Расписание включено') : tx('Расписание выключено'));
       if (err) { toast(err, true); e.target.checked = !on; }
     },
   })));
@@ -1442,16 +1439,15 @@ function qosBlock() {
     h('td', {}, qosPrio(q.priority)),
     h('td', { class: 'hide-sm' }, windowsText(q.windows)),
     h('td', { class: 'acts' }, toggle(q)),
-    h('td', { class: 'acts hide-sm' }, noRowClick(h('button', { class: 'btn icon small', 'aria-label': `Изменить расписание «${qosName(q.category)}»`, onclick: () => editQos(q) }, ICON.pencil()))));
-  return settingsBlock('Приоритеты по расписанию',
-    'IntelliQoS роутера: в заданные часы группа приложений получает другой приоритет — для всей сети. Скорость не ограничивается: '
-    + 'при загруженном канале группы с низким приоритетом обслуживаются последними. Нужна включённая «Приоритизация приложений» на странице IntelliQoS роутера.',
-    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', disabled: !free.length, title: free.length ? null : 'Расписание есть у всех групп', onclick: startQos }, ICON.plus(), 'Добавить расписание')),
+    h('td', { class: 'acts hide-sm' }, noRowClick(h('button', { class: 'btn icon small', 'aria-label': tx('Изменить расписание «{0}»', qosName(q.category)), onclick: () => editQos(q) }, ICON.pencil()))));
+  return settingsBlock(tx('Приоритеты по расписанию'),
+    tx('IntelliQoS роутера: в заданные часы группа приложений получает другой приоритет — для всей сети. Скорость не ограничивается: при загруженном канале группы с низким приоритетом обслуживаются последними. Нужна включённая «Приоритизация приложений» на странице IntelliQoS роутера.'),
+    h('div', { class: 'toolbar' }, h('button', { class: 'btn small', disabled: !free.length, title: free.length ? null : tx('Расписание есть у всех групп'), onclick: startQos }, ICON.plus(), tx('Добавить расписание'))),
     list.length
       ? h('table', {},
-        h('thead', {}, h('tr', {}, h('th', {}, 'Группа приложений'), h('th', {}, 'Приоритет'), h('th', { class: 'hide-sm' }, 'Когда'), h('th', {}, 'Вкл.'), h('th', { class: 'hide-sm' }))),
+        h('thead', {}, h('tr', {}, h('th', {}, tx('Группа приложений')), h('th', {}, tx('Приоритет')), h('th', { class: 'hide-sm' }, tx('Когда')), h('th', {}, tx('Вкл.')), h('th', { class: 'hide-sm' }))),
         h('tbody', {}, list.map(row)))
-      : h('div', { class: 'spacer' }, 'Расписаний пока нет'));
+      : h('div', { class: 'spacer' }, tx('Расписаний пока нет')));
 }
 
 function startQos() {
@@ -1467,11 +1463,11 @@ function editQos(q) {
 
 function openQosEditor() {
   const d = S.qosDraft;
-  openModal(d.was ? qosName(d.was) : 'Новое расписание приоритета', qosEditorBody, () => [
+  openModal(d.was ? qosName(d.was) : tx('Новое расписание приоритета'), qosEditorBody, () => [
     h('div', { class: 'err', role: 'alert' }, d.err),
-    d.was ? h('button', { class: 'btn del', 'aria-label': 'Удалить расписание', onclick: deleteQos }, ICON.trash(), h('span', {}, 'Удалить расписание')) : null,
-    h('button', { class: 'btn', onclick: closeModal }, 'Отмена'),
-    h('button', { class: 'btn primary', onclick: saveQos }, d.was ? 'Сохранить' : 'Создать'),
+    d.was ? h('button', { class: 'btn del', 'aria-label': tx('Удалить расписание'), onclick: deleteQos }, ICON.trash(), h('span', {}, tx('Удалить расписание'))) : null,
+    h('button', { class: 'btn', onclick: closeModal }, tx('Отмена')),
+    h('button', { class: 'btn primary', onclick: saveQos }, d.was ? tx('Сохранить') : tx('Создать')),
   ], { onclose: () => { S.qosDraft = null; } });
 }
 
@@ -1481,18 +1477,17 @@ function qosEditorBody() {
   const list = S.cfg.qos || [];
   const cats = Object.keys(QOS_CAT).filter(c => c === d.category || c === d.was || !list.some(q => q.category === c));
   return [
-    h('section', {}, h('h2', {}, 'Основные настройки'),
-      field('Группа приложений', h('select', { onchange: e => { d.category = e.target.value; render(); } },
+    h('section', {}, h('h2', {}, tx('Основные настройки')),
+      field(tx('Группа приложений'), h('select', { onchange: e => { d.category = e.target.value; render(); } },
         cats.map(c => h('option', { value: c, selected: c === d.category ? 'selected' : null }, qosName(c))))),
-      field('Приоритет в эти часы', h('select', { onchange: e => { d.priority = +e.target.value; render(); } },
+      field(tx('Приоритет в эти часы'), h('select', { onchange: e => { d.priority = +e.target.value; render(); } },
         [1, 2, 3, 4, 5, 6, 7].map(p => h('option', { value: p, selected: p === d.priority ? 'selected' : null }, qosPrio(p)))),
-      `По умолчанию у группы — ${qosPrio(QOS_CAT[d.category][1])}.`),
+      tx('По умолчанию у группы — {0}.', qosPrio(QOS_CAT[d.category][1]))),
       list.filter(x => x.category !== d.was && x.category !== d.category && x.priority === d.priority).map(x => h('p', { class: 'muted note' },
-        `У группы «${qosName(x.category)}» тот же приоритет: если интервалы совпадут, группы встанут на соседние места.`)),
-      h('p', { class: 'muted note' }, 'Приоритеты — это порядок групп: группа встаёт на это место, остальные сдвигаются, сохраняя свой порядок. '
-        + 'Вне интервалов действует порядок, заданный в веб-интерфейсе роутера.'),
-      check('Расписание включено', { checked: d.enabled, onchange: e => { d.enabled = e.target.checked; } })),
-    h('section', {}, h('h2', {}, 'Когда действует'),
+        tx('У группы «{0}» тот же приоритет: если интервалы совпадут, группы встанут на соседние места.', qosName(x.category)))),
+      h('p', { class: 'muted note' }, tx('Приоритеты — это порядок групп: группа встаёт на это место, остальные сдвигаются, сохраняя свой порядок. Вне интервалов действует порядок, заданный в веб-интерфейсе роутера.')),
+      check(tx('Расписание включено'), { checked: d.enabled, onchange: e => { d.enabled = e.target.checked; } })),
+    h('section', {}, h('h2', {}, tx('Когда действует')),
       windowsEditor(d.windows, { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '09:00', to: '18:00' })),
   ];
 }
@@ -1501,15 +1496,15 @@ async function saveQos() {
   const d = S.qosDraft;
   const e = { category: d.category, priority: d.priority, enabled: d.enabled, windows: d.windows };
   const err = await saveQosList(q => { const i = q.findIndex(x => x.category === d.was); if (i >= 0) q[i] = e; else q.push(e); },
-    d.was ? 'Расписание сохранено' : 'Расписание добавлено');
+    d.was ? tx('Расписание сохранено') : tx('Расписание добавлено'));
   if (err) { d.err = err; if (MODAL) MODAL.refresh(); return; }
   closeModal();
 }
 
 async function deleteQos() {
   const d = S.qosDraft;
-  if (!confirm(`Удалить расписание для «${qosName(d.was)}»?`)) return;
-  const err = await saveQosList(q => { const i = q.findIndex(x => x.category === d.was); if (i >= 0) q.splice(i, 1); }, 'Расписание удалено');
+  if (!confirm(tx('Удалить расписание для «{0}»?', qosName(d.was)))) return;
+  const err = await saveQosList(q => { const i = q.findIndex(x => x.category === d.was); if (i >= 0) q.splice(i, 1); }, tx('Расписание удалено'));
   if (err) { d.err = err; if (MODAL) MODAL.refresh(); return; }
   closeModal();
 }
@@ -1517,88 +1512,84 @@ async function deleteQos() {
 // ---------- Settings: mode, traffic classifier, KeenDNS, update, removal ----------
 function modeBlock() {
   const cur = S.cfg.mode || S.status.mode;
-  return settingsBlock('Режим',
-    'В режиме наблюдения время считается и видно, что было бы заблокировано, но роутер ничего не блокирует — удобно, пока правила настраиваются. '
-    + 'При переходе в наблюдение блокировки, лимиты скорости и приоритеты appquota снимаются.',
-    segmented([['dry-run', 'Наблюдение'], ['run', 'Блокировка']], cur, async m => {
-      if (m === 'run' && !confirm('Включить блокировку? Правила начнут действовать при следующем опросе роутера.')) return;
-      const err = await saveConfig(c => { c.mode = m; }, m === 'run' ? 'Блокировка включена' : 'Режим наблюдения: блокировки снимаются');
+  return settingsBlock(tx('Режим'),
+    tx('В режиме наблюдения время считается и видно, что было бы заблокировано, но роутер ничего не блокирует — удобно, пока правила настраиваются. При переходе в наблюдение блокировки, лимиты скорости и приоритеты appquota снимаются.'),
+    segmented([['dry-run', tx('Наблюдение')], ['run', tx('Блокировка')]], cur, async m => {
+      if (m === 'run' && !confirm(tx('Включить блокировку? Правила начнут действовать при следующем опросе роутера.'))) return;
+      const err = await saveConfig(c => { c.mode = m; }, m === 'run' ? tx('Блокировка включена') : tx('Режим наблюдения: блокировки снимаются'));
       if (err) toast(err, true);
-    }, 'Режим работы'));
+    }, tx('Режим работы')));
 }
 
 // ntceButton: the traffic classifier or its statistics are off (a new router, or switched off by hand)
 function ntceButton() {
   const n = S.status.ntce || {};
   if (new Date(S.status.last_poll).getFullYear() < 2000 || (n.service_enabled && n.stats_enabled)) return null;
-  return h('div', { class: 'lan-state' }, h('span', { class: 'chip status bad' }, n.service_enabled ? 'статистика выключена' : 'классификация выключена'),
-    h('button', { class: 'btn small primary', onclick: () => action('/api/ntce/enable', {}, 'Классификация трафика включена') }, 'Включить классификацию'));
+  return h('div', { class: 'lan-state' }, h('span', { class: 'chip status bad' }, n.service_enabled ? tx('статистика выключена') : tx('классификация выключена')),
+    h('button', { class: 'btn small primary', onclick: () => action('/api/ntce/enable', {}, tx('Классификация трафика включена')) }, tx('Включить классификацию')));
 }
 
 function publishBlock() {
   const p = S.status.publish || {};
   const opened = p.url && location.host === new URL(p.url).host;
   const publish = on => {
-    if (!on && opened && !confirm('Страница открыта через KeenDNS: после снятия публикации она перестанет открываться по этому адресу. Продолжить?')) return;
-    action('/api/publish', { on }, on ? 'Страница опубликована' : 'Публикация снята');
+    if (!on && opened && !confirm(tx('Страница открыта через KeenDNS: после снятия публикации она перестанет открываться по этому адресу. Продолжить?'))) return;
+    action('/api/publish', { on }, on ? tx('Страница опубликована') : tx('Публикация снята'));
   };
   let body;
   if (!p.keendns && !p.on) {
-    body = h('p', { class: 'muted note' }, 'У роутера нет имени KeenDNS. Зарегистрируйте его в разделе «Доменное имя» веб-панели роутера, затем вернитесь сюда.');
+    body = h('p', { class: 'muted note' }, tx('У роутера нет имени KeenDNS. Зарегистрируйте его в разделе «Доменное имя» веб-панели роутера, затем вернитесь сюда.'));
   } else if (!p.on) {
-    body = h('div', { class: 'lan-state' }, h('span', { class: 'muted' }, `Не опубликована. Адрес будет https://appquota.${p.keendns}`),
-      h('button', { class: 'btn small primary', onclick: () => publish(true) }, 'Опубликовать'));
+    body = h('div', { class: 'lan-state' }, h('span', { class: 'muted' }, tx('Не опубликована. Адрес будет {0}', `https://appquota.${p.keendns}`)),
+      h('button', { class: 'btn small primary', onclick: () => publish(true) }, tx('Опубликовать')));
   } else {
     body = [
-      h('div', { class: 'lan-state' }, h('span', { class: 'chip status good' }, 'опубликована'),
+      h('div', { class: 'lan-state' }, h('span', { class: 'chip status good' }, tx('опубликована')),
         p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener' }, p.url) : null,
-        h('button', { class: 'btn small', onclick: () => publish(false) }, 'Снять публикацию')),
-      p.auth ? h('p', { class: 'muted note' }, 'Прокси спрашивает пароль роутера ещё до страницы (так его настраивали раньше). «Опубликовать заново» уберёт лишний запрос: у страницы свой вход.') : null,
-      p.upstream ? h('p', { class: 'muted note' }, `Прокси ведёт на ${p.upstream}, а сервис слушает другой адрес. «Опубликовать заново» исправит это.`) : null,
-      p.auth || p.upstream ? h('button', { class: 'btn small', onclick: () => publish(true) }, 'Опубликовать заново') : null,
+        h('button', { class: 'btn small', onclick: () => publish(false) }, tx('Снять публикацию'))),
+      p.auth ? h('p', { class: 'muted note' }, tx('Прокси спрашивает пароль роутера ещё до страницы (так его настраивали раньше). «Опубликовать заново» уберёт лишний запрос: у страницы свой вход.')) : null,
+      p.upstream ? h('p', { class: 'muted note' }, tx('Прокси ведёт на {0}, а сервис слушает другой адрес. «Опубликовать заново» исправит это.', p.upstream)) : null,
+      p.auth || p.upstream ? h('button', { class: 'btn small', onclick: () => publish(true) }, tx('Опубликовать заново')) : null,
     ];
   }
-  return settingsBlock('Доступ из интернета',
-    'Страница на поддомене KeenDNS роутера, по HTTPS с сертификатом роутера. Вход — та же форма с паролем пользователя роутера.', body);
+  return settingsBlock(tx('Доступ из интернета'),
+    tx('Страница на поддомене KeenDNS роутера, по HTTPS с сертификатом роутера. Вход — та же форма с паролем пользователя роутера.'), body);
 }
 
 // rciAccessText: how the service reaches the router's RCI (status.rci), for the block and the diagnostics
 function rciAccessText(a) {
   a = a || {};
-  if (a.mode === 'token') return a.own ? `по токену доступа appquota (id ${a.token_id})` : 'по токену доступа, заданному вручную';
-  if (a.mode === 'legacy') return 'без авторизации (устаревший способ)';
-  if (a.mode === 'denied') return 'НЕТ ДОСТУПА — роутер требует токен';
-  return 'ещё не было запросов';
+  if (a.mode === 'token') return a.own ? tx('по токену доступа appquota (id {0})', a.token_id) : tx('по токену доступа, заданному вручную');
+  if (a.mode === 'legacy') return tx('без авторизации (устаревший способ)');
+  if (a.mode === 'denied') return tx('НЕТ ДОСТУПА — роутер требует токен');
+  return tx('ещё не было запросов');
 }
 
 // rciBlock: the RCI access token. Firmware 5.2 marks RCI without authentication obsolete; appquota issues its
 // own token (label appquota) through the router's CLI, or takes one the owner made in the router's web interface.
 function rciBlock() {
   const a = S.status.rci || {};
-  const chip = a.mode === 'token' ? h('span', { class: 'chip status good' }, 'по токену')
-    : a.mode === 'legacy' ? h('span', { class: 'chip status warn' }, 'без авторизации')
-    : a.mode === 'denied' ? h('span', { class: 'chip status bad' }, 'нет доступа')
-    : h('span', { class: 'chip status' }, 'неизвестно');
-  const issue = () => action('/api/rci-token', { token: '' }, 'Токен доступа выпущен');
+  const chip = a.mode === 'token' ? h('span', { class: 'chip status good' }, tx('по токену'))
+    : a.mode === 'legacy' ? h('span', { class: 'chip status warn' }, tx('без авторизации'))
+    : a.mode === 'denied' ? h('span', { class: 'chip status bad' }, tx('нет доступа'))
+    : h('span', { class: 'chip status' }, tx('неизвестно'));
+  const issue = () => action('/api/rci-token', { token: '' }, tx('Токен доступа выпущен'));
   const input = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: ' ' });
   const save = () => {
     const v = input.value.trim();
-    if (!v) { toast('Вставьте токен', true); return; }
-    action('/api/rci-token', { token: v }, 'Токен доступа сохранён');
+    if (!v) { toast(tx('Вставьте токен'), true); return; }
+    action('/api/rci-token', { token: v }, tx('Токен доступа сохранён'));
   };
-  return settingsBlock('Доступ к роутеру',
-    'Сервис управляет роутером через его RCI API. Прошивки 5.2 и новее требуют для этого токен доступа: appquota выпускает свой '
-    + '(метка «appquota» в разделе «Пользователи и доступ» → «Токены доступа» веб-панели роутера) и удаляет его при удалении программы.',
+  return settingsBlock(tx('Доступ к роутеру'),
+    tx('Сервис управляет роутером через его RCI API. Прошивки 5.2 и новее требуют для этого токен доступа: appquota выпускает свой (метка «appquota» в разделе «Пользователи и доступ» → «Токены доступа» веб-панели роутера) и удаляет его при удалении программы.'),
     h('div', { class: 'lan-state' }, chip, h('span', { class: 'muted' }, rciAccessText(a)),
-      h('button', { class: 'btn small' + (a.mode === 'token' ? '' : ' primary'), onclick: issue }, a.mode === 'token' ? 'Выпустить заново' : 'Выпустить токен')),
-    a.mode === 'legacy' ? h('p', { class: 'muted note' }, 'Прошивка помечает доступ без авторизации устаревшим и в следующих версиях его уберёт. '
-      + 'appquota перейдёт на токен сам, как только прошивка их поддержит.') : null,
-    a.error ? h('p', { class: 'muted note' }, 'Последняя ошибка: ' + a.error) : null,
-    h('details', {}, h('summary', { class: 'muted' }, 'Задать токен вручную'),
-      h('p', { class: 'muted note' }, 'Если токен не выпускается автоматически: создайте его в веб-панели роутера — «Пользователи и доступ» → «Токены доступа» → '
-        + '«Добавить токен» для пользователя admin, — и вставьте сюда. Токен проверяется запросом к роутеру и хранится только на роутере.'),
-      field('Токен доступа', input),
-      h('button', { class: 'btn small', onclick: save }, 'Сохранить токен')));
+      h('button', { class: 'btn small' + (a.mode === 'token' ? '' : ' primary'), onclick: issue }, a.mode === 'token' ? tx('Выпустить заново') : tx('Выпустить токен'))),
+    a.mode === 'legacy' ? h('p', { class: 'muted note' }, tx('Прошивка помечает доступ без авторизации устаревшим и в следующих версиях его уберёт. appquota перейдёт на токен сам, как только прошивка их поддержит.')) : null,
+    a.error ? h('p', { class: 'muted note' }, tx('Последняя ошибка: ') + tsrv(a.error)) : null,
+    h('details', {}, h('summary', { class: 'muted' }, tx('Задать токен вручную')),
+      h('p', { class: 'muted note' }, tx('Если токен не выпускается автоматически: создайте его в веб-панели роутера — «Пользователи и доступ» → «Токены доступа» → «Добавить токен» для пользователя admin, — и вставьте сюда. Токен проверяется запросом к роутеру и хранится только на роутере.')),
+      field(tx('Токен доступа'), input),
+      h('button', { class: 'btn small', onclick: save }, tx('Сохранить токен'))));
 }
 
 // waitRestart reloads the page once the service is back after an update (it stops, the supervisor starts the
@@ -1610,7 +1601,7 @@ function waitRestart() {
     let up = false;
     try { await fetch('/api/health', { cache: 'no-store' }); up = true; } catch (e) { down = true; }
     if (up && (down || Date.now() - t0 > 20000)) { location.reload(); return; }
-    if (Date.now() - t0 > 120000) { toast('Сервис не отвечает после обновления — обновите страницу позже', true); return; }
+    if (Date.now() - t0 > 120000) { toast(tx('Сервис не отвечает после обновления — обновите страницу позже'), true); return; }
     setTimeout(tick, 2000);
   };
   setTimeout(tick, 2000);
@@ -1621,51 +1612,51 @@ function updateBlock() {
   if (!sys) return null;
   const check = async () => {
     try { S.rel = await api('GET', '/api/update'); } catch (e) { toast(e.message, true); return; }
-    if (!S.rel.newer) toast('Установлена последняя версия');
+    if (!S.rel.newer) toast(tx('Установлена последняя версия'));
     render();
   };
   const install = async () => {
-    if (!confirm(`Установить ${rel.latest}? Сервис перезапустится, войти нужно будет заново.`)) return;
+    if (!confirm(tx('Установить {0}? Сервис перезапустится, войти нужно будет заново.', rel.latest))) return;
     S.updating = true; render();
     try {
       await api('POST', '/api/update', { tag: rel.latest });
-      toast(`Версия ${rel.latest} установлена, сервис перезапускается…`);
+      toast(tx('Версия {0} установлена, сервис перезапускается…', rel.latest));
       waitRestart();
     } catch (e) { S.updating = false; render(); toast(e.message, true); }
   };
-  const method = { ipk: 'пакет opkg (Entware)', entware: 'архив и install.sh (Entware)', opt: 'архив /opt из веб-панели роутера' }[sys.install] || sys.install;
+  const method = { ipk: tx('пакет opkg (Entware)'), entware: tx('архив и install.sh (Entware)'), opt: tx('архив /opt из веб-панели роутера') }[sys.install] || sys.install;
   let act;
-  if (!sys.can_update) act = h('p', { class: 'muted note' }, 'Обновление из веб-интерфейса недоступно для этой сборки.');
+  if (!sys.can_update) act = h('p', { class: 'muted note' }, tx('Обновление из веб-интерфейса недоступно для этой сборки.'));
   else if (rel && rel.newer) {
-    act = h('div', { class: 'lan-state' }, h('span', { class: 'chip status warn' }, `доступна ${rel.latest}`),
-      rel.url ? h('a', { href: rel.url, target: '_blank', rel: 'noopener' }, 'что нового') : null,
-      h('button', { class: 'btn small primary', disabled: !!S.updating, onclick: install }, S.updating ? 'Устанавливается…' : `Установить ${rel.latest}`));
+    act = h('div', { class: 'lan-state' }, h('span', { class: 'chip status warn' }, tx('доступна {0}', rel.latest)),
+      rel.url ? h('a', { href: rel.url, target: '_blank', rel: 'noopener' }, tx('что нового')) : null,
+      h('button', { class: 'btn small primary', disabled: !!S.updating, onclick: install }, S.updating ? tx('Устанавливается…') : tx('Установить {0}', rel.latest)));
   } else {
-    act = h('div', { class: 'lan-state' }, rel ? h('span', { class: 'muted' }, `Последняя версия — ${rel.latest}`) : null,
-      h('button', { class: 'btn small', onclick: check }, 'Проверить обновления'));
+    act = h('div', { class: 'lan-state' }, rel ? h('span', { class: 'muted' }, tx('Последняя версия — {0}', rel.latest)) : null,
+      h('button', { class: 'btn small', onclick: check }, tx('Проверить обновления')));
   }
-  return settingsBlock('Обновление', null,
-    h('dl', { class: 'kv' }, h('dt', {}, 'Установлена'), h('dd', {}, sys.version), h('dt', {}, 'Способ установки'), h('dd', {}, method)),
+  return settingsBlock(tx('Обновление'), null,
+    h('dl', { class: 'kv' }, h('dt', {}, tx('Установлена')), h('dd', {}, sys.version), h('dt', {}, tx('Способ установки')), h('dd', {}, method)),
     act,
-    sys.install === 'ipk' && sys.can_update ? h('p', { class: 'muted note' }, 'После обновления отсюда opkg продолжает показывать прежнюю версию пакета — на работу это не влияет.') : null);
+    sys.install === 'ipk' && sys.can_update ? h('p', { class: 'muted note' }, tx('После обновления отсюда opkg продолжает показывать прежнюю версию пакета — на работу это не влияет.')) : null);
 }
 
 function removeBlock() {
   const sys = S.system;
   if (!sys) return null;
   if (!sys.can_remove) {
-    return settingsBlock('Удаление', 'appquota установлен пакетом opkg: удалите его в SSH Entware командой opkg remove appquota — она же снимет блокировки и вернёт профили устройств.');
+    return settingsBlock(tx('Удаление'), tx('appquota установлен пакетом opkg: удалите его в SSH Entware командой opkg remove appquota — она же снимет блокировки и вернёт профили устройств.'));
   }
   const remove = async () => {
-    if (!confirm('Удалить appquota с роутера? Блокировки, профили, лимиты скорости и приоритеты appquota снимаются, настройки и история удаляются.')) return;
+    if (!confirm(tx('Удалить appquota с роутера? Блокировки, профили, лимиты скорости и приоритеты appquota снимаются, настройки и история удаляются.'))) return;
     let r;
     try { r = await api('POST', '/api/remove', {}); } catch (e) { toast(e.message, true); return; }
     S.removed = true;
-    document.getElementById('view').replaceChildren(h('div', { class: 'banner' }, 'appquota удалён с роутера: страница больше не откроется.',
-      r && r.install === 'opt' ? h('p', {}, 'Если накопитель для OPKG больше не нужен, отключите его на странице OPKG веб-панели роутера (команда no opkg disk).') : null));
+    document.getElementById('view').replaceChildren(h('div', { class: 'banner' }, tx('appquota удалён с роутера: страница больше не откроется.'),
+      r && r.install === 'opt' ? h('p', {}, tx('Если накопитель для OPKG больше не нужен, отключите его на странице OPKG веб-панели роутера (команда no opkg disk).')) : null));
   };
-  return settingsBlock('Удаление', 'Снимает всё, что appquota сделал на роутере, удаляет публикацию KeenDNS, файлы программы, настройки и историю.',
-    h('button', { class: 'btn danger solid', onclick: remove }, 'Удалить appquota'));
+  return settingsBlock(tx('Удаление'), tx('Снимает всё, что appquota сделал на роутере, удаляет публикацию KeenDNS, файлы программы, настройки и историю.'),
+    h('button', { class: 'btn danger solid', onclick: remove }, tx('Удалить appquota')));
 }
 
 const REPO_URL = 'https://github.com/diaskooo/app-quota-keenetic';
@@ -1674,33 +1665,28 @@ function viewAbout() {
   const ext = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
   const feature = (name, text) => h('li', {}, h('b', {}, name), ' ', text);
   return [
-    h('div', { class: 'page-head' }, h('h1', {}, 'О модуле')),
-    h('p', { class: 'page-desc' }, 'appquota — суточные лимиты на приложения для устройств домашней сети на роутерах Keenetic и Netcraze: '
-      + '«YouTube — 2 часа в день», «игры — час в будни и три в выходные, с 15:00 до 21:00», «3 ГБ интернета в день, дальше — медленно».'),
-    settingsBlock('Возможности', 'В KeeneticOS есть блокировка приложений по расписанию, но нет лимита «N минут в день». appquota его добавляет.',
+    h('div', { class: 'page-head' }, h('h1', {}, tx('О модуле'))),
+    h('p', { class: 'page-desc' }, tx('appquota — суточные лимиты на приложения для устройств домашней сети на роутерах Keenetic и Netcraze: «YouTube — 2 часа в день», «игры — час в будни и три в выходные, с 15:00 до 21:00», «3 ГБ интернета в день, дальше — медленно».')),
+    settingsBlock(tx('Возможности'), tx('В KeeneticOS есть блокировка приложений по расписанию, но нет лимита «N минут в день». appquota его добавляет.'),
       h('ul', { class: 'features' },
-        feature('Лимит времени', 'на приложение или категорию (видео, игры, соцсети) — отдельно для будней и выходных.'),
-        feature('Лимит трафика', 'в день — например, «2 ГБ на загрузки игр».'),
-        feature('Разрешённые часы', '— например, игры только с 15:00 до 21:00.'),
-        feature('Блокировка или замедление.', 'Когда лимит исчерпан, приложение блокируется. Вместо блокировки можно замедлить интернет устройства — в том числе по лимиту всего трафика устройства.'),
-        feature('Приоритеты по расписанию', '— в рабочие часы видео получает низкий приоритет IntelliQoS во всей сети.'),
-        feature('Ручное управление на сегодня:', '+15/30/60 минут, +500 МБ/1 ГБ, заблокировать или разрешить до конца дня, пауза.'),
-        feature('История и трафик:', 'минуты и трафик по дням за срок до 90 дней, трафик по устройствам, приложениям и категориям.'),
-        feature('Журнал:', 'когда за последние 7 дней срабатывали правила и расписания приоритетов, почему и когда сняты.'),
-        feature('Режим наблюдения:', 'сначала только считает и показывает, что сделал бы, и лишь потом блокирует.'))),
-    settingsBlock('Как это работает', 'Раз в 5 минут appquota читает поминутную статистику службы классификации трафика роутера (NTCE). '
-      + 'Минута засчитывается, если приложение передало за неё больше порога (по умолчанию 512 КБ): фоновые запросы лимит не тратят. '
-      + 'Для блокировки appquota добавляет устройству профиль «Фильтра приложений» aq_<mac>. Ваши собственные профили, '
-      + 'лимиты скорости и приоритеты он не трогает или возвращает в исходное состояние.'),
-    settingsBlock('Проект', 'Неофициальный проект, не связан с Keenetic и Netcraze; техподдержка производителя по внешним пакетам не консультирует. '
-      + 'Вопросы, ошибки и предложения — в Issues на GitHub.',
+        feature(tx('Лимит времени'), tx('на приложение или категорию (видео, игры, соцсети) — отдельно для будней и выходных.')),
+        feature(tx('Лимит трафика'), tx('в день — например, «2 ГБ на загрузки игр».')),
+        feature(tx('Разрешённые часы'), tx('— например, игры только с 15:00 до 21:00.')),
+        feature(tx('Блокировка или замедление.'), tx('Когда лимит исчерпан, приложение блокируется. Вместо блокировки можно замедлить интернет устройства — в том числе по лимиту всего трафика устройства.')),
+        feature(tx('Приоритеты по расписанию'), tx('— в рабочие часы видео получает низкий приоритет IntelliQoS во всей сети.')),
+        feature(tx('Ручное управление на сегодня:'), tx('+15/30/60 минут, +500 МБ/1 ГБ, заблокировать или разрешить до конца дня, пауза.')),
+        feature(tx('История и трафик:'), tx('минуты и трафик по дням за срок до 90 дней, трафик по устройствам, приложениям и категориям.')),
+        feature(tx('Журнал:'), tx('когда за последние 7 дней срабатывали правила и расписания приоритетов, почему и когда сняты.')),
+        feature(tx('Режим наблюдения:'), tx('сначала только считает и показывает, что сделал бы, и лишь потом блокирует.')))),
+    settingsBlock(tx('Как это работает'), tx('Раз в 5 минут appquota читает поминутную статистику службы классификации трафика роутера (NTCE). Минута засчитывается, если приложение передало за неё больше порога (по умолчанию 512 КБ): фоновые запросы лимит не тратят. Для блокировки appquota добавляет устройству профиль «Фильтра приложений» aq_<mac>. Ваши собственные профили, лимиты скорости и приоритеты он не трогает или возвращает в исходное состояние.')),
+    settingsBlock(tx('Проект'), tx('Неофициальный проект, не связан с Keenetic и Netcraze; техподдержка производителя по внешним пакетам не консультирует. Вопросы, ошибки и предложения — в Issues на GitHub.'),
       h('dl', { class: 'kv' },
-        S.system ? [h('dt', {}, 'Версия'), h('dd', {}, S.system.version)] : null,
-        h('dt', {}, 'Исходный код'), h('dd', {}, ext(REPO_URL, 'github.com/diaskooo/app-quota-keenetic')),
-        h('dt', {}, 'Лицензия'), h('dd', {}, ext(REPO_URL + '/blob/main/LICENSE', 'MIT'))),
+        S.system ? [h('dt', {}, tx('Версия')), h('dd', {}, S.system.version)] : null,
+        h('dt', {}, tx('Исходный код')), h('dd', {}, ext(REPO_URL, 'github.com/diaskooo/app-quota-keenetic')),
+        h('dt', {}, tx('Лицензия')), h('dd', {}, ext(REPO_URL + '/blob/main/LICENSE', 'MIT'))),
       h('div', { class: 'actions' },
-        h('a', { class: 'btn primary', href: REPO_URL + '/issues/new', target: '_blank', rel: 'noopener' }, 'Создать issue'),
-        h('a', { class: 'btn', href: REPO_URL, target: '_blank', rel: 'noopener' }, 'Открыть репозиторий'))),
+        h('a', { class: 'btn primary', href: REPO_URL + '/issues/new', target: '_blank', rel: 'noopener' }, tx('Создать issue')),
+        h('a', { class: 'btn', href: REPO_URL, target: '_blank', rel: 'noopener' }, tx('Открыть репозиторий')))),
   ];
 }
 
@@ -1709,57 +1695,57 @@ function viewSettings() {
   if (!S.sform || !settingsDirty(S.sform)) S.sform = settingsForm(); // a clean form follows the saved config
   const f = S.sform;
   const kv = pairs => h('dl', { class: 'kv' }, pairs.filter(p => p[1] != null && p[1] !== '').map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
-  const kb = n => n ? (n / 1024).toFixed(1) + ' МБ' : null;
+  const kb = n => n ? (n / 1024).toFixed(1) + tx(' МБ') : null;
   return [
-    h('div', { class: 'page-head' }, h('h1', {}, 'Настройки')),
+    h('div', { class: 'page-head' }, h('h1', {}, tx('Настройки'))),
     ...banners(),
     modeBlock(),
-    settingsBlock('Пауза', 'Снять все блокировки, продолжая считать время.',
+    settingsBlock(tx('Пауза'), tx('Снять все блокировки, продолжая считать время.'),
       h('button', {
         class: 'btn' + (st.paused ? ' primary' : ''),
-        onclick: () => action('/api/pause', { paused: !st.paused }, st.paused ? 'Блокировки снова действуют' : 'Пауза включена'),
-      }, st.paused ? 'Возобновить' : 'Поставить на паузу')),
-    settingsBlock('Учёт', null,
+        onclick: () => action('/api/pause', { paused: !st.paused }, st.paused ? tx('Блокировки снова действуют') : tx('Пауза включена')),
+      }, st.paused ? tx('Возобновить') : tx('Поставить на паузу'))),
+    settingsBlock(tx('Учёт'), null,
       ntceButton(),
-      field('Опрашивать роутер', h('select', { onchange: e => { f.poll = +e.target.value; syncSaveBar(); } },
-        [60, 120, 300, 600].map(v => h('option', { value: v, selected: v === f.poll ? 'selected' : null }, `раз в ${v / 60} мин`))),
-      'Чаще — точнее момент блокировки, но больше нагрузка на роутер.'),
-      field('Минута считается активной от, КБ', h('input', {
+      field(tx('Опрашивать роутер'), h('select', { onchange: e => { f.poll = +e.target.value; syncSaveBar(); } },
+        [60, 120, 300, 600].map(v => h('option', { value: v, selected: v === f.poll ? 'selected' : null }, tx('раз в {0} мин', v / 60)))),
+      tx('Чаще — точнее момент блокировки, но больше нагрузка на роутер.')),
+      field(tx('Минута считается активной от, КБ'), h('input', {
         type: 'number', min: 1, step: 64, value: f.thr, oninput: e => { f.thr = parseInt(e.target.value, 10) || 0; syncSaveBar(); },
-      }), 'Фоновые запросы приложения меньше порога не тратят лимит. По умолчанию 512 КБ.'),
-      checkItem('Включать службу классификации трафика, если роутер её выключил', 'Не чаще раза в час.',
+      }), tx('Фоновые запросы приложения меньше порога не тратят лимит. По умолчанию 512 КБ.')),
+      checkItem(tx('Включать службу классификации трафика, если роутер её выключил'), tx('Не чаще раза в час.'),
         { checked: f.rec, onchange: e => { f.rec = e.target.checked; syncSaveBar(); } })),
     lanBlock(f),
     rciBlock(),
     publishBlock(),
     qosBlock(),
     updateBlock(),
-    settingsBlock('Диагностика', null,
+    settingsBlock(tx('Диагностика'), null,
       kv([
-        ['Версия', st.version], ['Режим', st.mode === 'run' ? 'блокировка (run)' : 'наблюдение (dry-run)'],
-        ['Запущен', fmtTime(st.started_at)], ['Последний опрос', fmtTime(st.last_poll)], ['Опросов', String(st.polls)],
-        ['Аптайм роутера', fmtUptime(st.router_uptime)], ['Часы', st.clock_synced ? 'синхронизированы' : 'НЕ синхронизированы'],
-        ['Служба NTCE', !st.ntce.service_enabled ? 'ВЫКЛЮЧЕНА' : !st.ntce.stats_enabled ? 'работает, статистика ВЫКЛЮЧЕНА' : `работает, устройств в базе: ${st.ntce.database_hosts}`],
-        ['Память сервиса', kb(dg.rss_kb)], ['Свободно на роутере', dg.mem_available_kb ? `${kb(dg.mem_available_kb)} из ${kb(dg.mem_total_kb)}` : null],
-        ['Доступ к роутеру', rciAccessText(st.rci)],
-        ['Ошибка опроса', st.last_error], ['Ошибка блокировки', st.enforce_error],
+        [tx('Версия'), st.version], [tx('Режим'), st.mode === 'run' ? tx('блокировка (run)') : tx('наблюдение (dry-run)')],
+        [tx('Запущен'), fmtTime(st.started_at)], [tx('Последний опрос'), fmtTime(st.last_poll)], [tx('Опросов'), String(st.polls)],
+        [tx('Аптайм роутера'), fmtUptime(st.router_uptime)], [tx('Часы'), st.clock_synced ? tx('синхронизированы') : tx('НЕ синхронизированы')],
+        [tx('Служба NTCE'), !st.ntce.service_enabled ? tx('ВЫКЛЮЧЕНА') : !st.ntce.stats_enabled ? tx('работает, статистика ВЫКЛЮЧЕНА') : tx('работает, устройств в базе: {0}', st.ntce.database_hosts)],
+        [tx('Память сервиса'), kb(dg.rss_kb)], [tx('Свободно на роутере'), dg.mem_available_kb ? tx('{0} из {1}', kb(dg.mem_available_kb), kb(dg.mem_total_kb)) : null],
+        [tx('Доступ к роутеру'), rciAccessText(st.rci)],
+        [tx('Ошибка опроса'), tsrv(st.last_error)], [tx('Ошибка блокировки'), tsrv(st.enforce_error)],
       ]),
-      (st.pending_commands || []).length ? [h('p', { class: 'block-desc' }, 'Команды, которые выполнились бы в режиме run:'), h('pre', {}, st.pending_commands.join('\n'))] : null),
-    settingsBlock('Сеанс', S.login ? `Вы вошли как ${S.login}.` : 'Вход выполнен.',
-      h('button', { class: 'btn', onclick: logout }, 'Выйти')),
-    settingsBlock('Отключение', 'Снимает все блокировки и удаляет профили appquota с роутера, возвращает прежние лимиты скорости устройств и приоритеты приложений. '
-      + 'Собственные профили фильтра не меняются. Сервис перестанет блокировать до переустановки.',
+      (st.pending_commands || []).length ? [h('p', { class: 'block-desc' }, tx('Команды, которые выполнились бы в режиме run:')), h('pre', {}, st.pending_commands.join('\n'))] : null),
+    settingsBlock(tx('Сеанс'), S.login ? tx('Вы вошли как {0}.', S.login) : tx('Вход выполнен.'),
+      field(tx('Язык'), langSelect()),
+      h('button', { class: 'btn', onclick: logout }, tx('Выйти'))),
+    settingsBlock(tx('Отключение'), tx('Снимает все блокировки и удаляет профили appquota с роутера, возвращает прежние лимиты скорости устройств и приоритеты приложений. Собственные профили фильтра не меняются. Сервис перестанет блокировать до переустановки.'),
       h('button', {
         class: 'btn danger solid', disabled: st.uninstalled, onclick: () => {
-          if (confirm('Снять все блокировки и отключить сервис? Вернуть можно только переустановкой.')) action('/api/uninstall', {}, 'Сервис отключён, профили удалены');
+          if (confirm(tx('Снять все блокировки и отключить сервис? Вернуть можно только переустановкой.'))) action('/api/uninstall', {}, tx('Сервис отключён, профили удалены'));
         },
-      }, 'Отключить и удалить профили')),
+      }, tx('Отключить и удалить профили'))),
     removeBlock(),
     // the panel's save bar: pinned to the bottom while the form has unsaved changes
     h('div', { class: 'savebar', id: 'savebar', hidden: !settingsDirty(f) },
       h('div', { class: 'err', role: 'alert' }, f.err),
-      h('button', { class: 'btn primary', onclick: saveSettings }, 'Сохранить'),
-      h('button', { class: 'btn', onclick: () => { S.sform = null; render(); } }, 'Отменить')),
+      h('button', { class: 'btn primary', onclick: saveSettings }, tx('Сохранить')),
+      h('button', { class: 'btn', onclick: () => { S.sform = null; render(); } }, tx('Отменить'))),
   ];
 }
 
@@ -1788,7 +1774,7 @@ document.getElementById('login-form').addEventListener('submit', async e => {
   e.preventDefault();
   const user = document.getElementById('login-user'), pass = document.getElementById('login-pass');
   const err = document.getElementById('login-err'), btn = document.getElementById('login-submit');
-  if (!user.value.trim() || !pass.value) { err.textContent = 'Введите имя пользователя и пароль'; (user.value.trim() ? pass : user).focus(); return; }
+  if (!user.value.trim() || !pass.value) { err.textContent = tx('Введите имя пользователя и пароль'); (user.value.trim() ? pass : user).focus(); return; }
   btn.disabled = true;
   err.textContent = '';
   try {
@@ -1802,13 +1788,32 @@ document.getElementById('login-form').addEventListener('submit', async e => {
   } finally { btn.disabled = false; }
 });
 
+function eyeLabel() {
+  const b = document.getElementById('login-eye');
+  b.setAttribute('aria-label', b.getAttribute('aria-pressed') === 'true' ? tx('Скрыть пароль') : tx('Показать пароль'));
+}
+
 document.getElementById('login-eye').addEventListener('click', e => {
   const b = e.currentTarget, pass = document.getElementById('login-pass'), show = pass.type === 'password';
   pass.type = show ? 'text' : 'password';
   b.setAttribute('aria-pressed', String(show));
-  b.setAttribute('aria-label', show ? 'Скрыть пароль' : 'Показать пароль');
+  eyeLabel();
   pass.focus();
 });
+
+// the language is chosen on the sign-in form and in «Настройки» → «Сеанс»; it is kept in this browser
+function langSelect() {
+  return h('select', { onchange: e => applyLang(e.target.value) },
+    LANG_NAMES.map(([v, name]) => h('option', { value: v, lang: v, selected: v === LANG ? 'selected' : null }, name)));
+}
+function applyLang(lang) {
+  setLang(lang);
+  eyeLabel();
+  document.getElementById('login-err').textContent = ''; // a message of the other language
+  renderHealth();
+  render();
+}
+document.getElementById('login-lang').addEventListener('change', e => applyLang(e.target.value));
 
 async function logout() {
   try {
@@ -1816,13 +1821,15 @@ async function logout() {
   } catch (e) {
     // 401: the session has already ended. Without an answer the session and its cookie are still valid: the page
     // must not look signed out on a shared device
-    if (e.status !== 401) { toast('Выход не выполнен: ' + e.message + ' — повторите', true); return; }
+    if (e.status !== 401) { toast(tx('Выход не выполнен: {0} — повторите', e.message), true); return; }
   }
   S.login = '';
   showLogin();
 }
 
 // ---------- start ----------
+translateStatic();
+eyeLabel();
 document.getElementById('tabs').addEventListener('click', e => { const t = e.target.closest('button'); if (t) setTab(t.dataset.tab); });
 window.addEventListener('hashchange', () => { const t = location.hash.slice(1); if (t && t !== S.tab) setTab(t); });
 // charts are drawn for the page width: redraw them once the width has settled after a resize
@@ -1842,7 +1849,7 @@ async function start() {
     S.login = sess.login;
   } catch (e) {
     if (e.status === 401) return; // the sign-in form is shown; start() runs again after login
-    document.getElementById('view').replaceChildren(h('div', { class: 'banner bad' }, 'Сервис не отвечает: ' + e.message));
+    document.getElementById('view').replaceChildren(h('div', { class: 'banner bad' }, tx('Сервис не отвечает: ') + e.message));
     setTimeout(start, 10000);
     return;
   }
