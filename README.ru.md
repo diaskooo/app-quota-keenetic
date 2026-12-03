@@ -1,9 +1,11 @@
 # AppQuota
 
+[English version](README.md)
+
 Суточные лимиты на приложения для устройств домашней сети на роутерах Keenetic и Netcraze:
 «YouTube — 2 часа в день», «игры — час в будни и три в выходные, с 15:00 до 21:00», «3 ГБ интернета в день, дальше — медленно».
 
-*Daily per-app screen-time and traffic quotas for Keenetic / Netcraze routers (KeeneticOS; installs from the router's web panel or via Entware); Russian-language UI and docs.*
+*Daily per-app screen-time and traffic quotas for Keenetic / Netcraze routers (KeeneticOS; installs from the router's web panel or via Entware); web UI in Russian and English, detailed docs in Russian.*
 
 > **Статус.** Неофициальный проект, не связан с Keenetic и Netcraze. Проверен на Keenetic Hero 4G (KN-2310),
 > KeeneticOS 5.02 (бета), Entware во встроенной памяти. Сборка для aarch64 (Netcraze Hopper NC-3811 и др.) проходит
@@ -175,7 +177,7 @@ scp -O -P 222 appquota-mipsel.ipk root@192.168.1.1:/opt/tmp/
 
 1. Откройте **`http://192.168.1.1:8091`** (ваш адрес роутера, порт 8091). Вход — имя и пароль пользователя
    Keenetic с доступом к веб-интерфейсу роутера, например `admin`. Пароль проверяет сам роутер, appquota его
-   не хранит. Браузер помнит вход 30 дней.
+   не хранит. Браузер помнит вход 30 дней. На форме входа можно выбрать язык интерфейса: русский или English.
 2. Если классификация трафика (NTCE) или сбор её статистики выключены, в «Настройках» будет кнопка
    **«Включить классификацию»**. Через несколько минут в «Трафике» появятся приложения устройств.
 3. **«Группы»** — создайте группу и добавьте в неё устройства из списка роутера.
