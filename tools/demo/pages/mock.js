@@ -1,14 +1,18 @@
 'use strict';
 // Static demo (GitHub Pages): answers the page's /api/ requests in the browser, with no server.
-// GET requests come from data/*.json — snapshots of `go run ./tools/demo -export`, i.e. the real API on the
+// GET requests come from data/<lang>/*.json — snapshots of `go run ./tools/demo -export`, i.e. the real API on the
 // demo's made-up data. Actions (bonus, block, pause, editing rules and groups) change a copy in memory and
 // rebuild the rules' state the way internal/policy does; a reload starts over. Nothing reaches a router.
+// The made-up names come in the page's language (data/ru, data/en; LANG of i18n.js, loaded before this file):
+// changing the language reloads the page with the other set.
 (() => {
   const realFetch = window.fetch.bind(window);
   const REPO = 'https://github.com/diaskooo/app-quota-keenetic';
   const MiB = 1 << 20;
   const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-  const dataURL = name => new URL('data/' + name + '.json', document.baseURI);
+  const lang = typeof LANG !== 'undefined' && LANG === 'en' ? 'en' : 'ru';
+  const L = (ru, en) => lang === 'en' ? en : ru;
+  const dataURL = name => new URL(`data/${lang}/${name}.json`, document.baseURI);
   const clone = x => JSON.parse(JSON.stringify(x));
 
   // ---------- dates: the snapshots move to "now" ----------
@@ -144,7 +148,7 @@
   // ---------- the API ----------
   const ok = x => [200, x];
   const fail = (code, error) => [code, { error }];
-  const notHere = () => fail(502, 'В демо-версии недоступно: здесь ничего не устанавливается и не удаляется');
+  const notHere = () => fail(502, L('В демо-версии недоступно: здесь ничего не устанавливается и не удаляется', 'Not available in the demo: nothing is installed or removed here'));
   const status = () => ok(recompute());
 
   async function trafficSnapshot(q) {
@@ -185,7 +189,7 @@
       }
       case 'traffic': {
         const t = await trafficSnapshot(q);
-        return t ? ok(t) : fail(400, 'нет такого среза трафика в демо');
+        return t ? ok(t) : fail(400, L('нет такого среза трафика в демо', 'no such traffic view in the demo'));
       }
       case 'journal': case 'lan-addrs': case 'diag': case 'system': case 'update':
         return ok(await snapshot(path));
@@ -198,7 +202,7 @@
     const rule = path.match(/^rules\/([^/]+)\/(bonus|block|unblock|reset)$/);
     if (rule) {
       const [, id, act] = rule;
-      if (!st.cfg.rules.some(r => r.id === id)) return fail(404, `правила ${id} нет`);
+      if (!st.cfg.rules.some(r => r.id === id)) return fail(404, L(`правила ${id} нет`, `no rule ${id}`));
       const ov = Object.assign({ bonus_min: 0, block_now: false, unblock_today: false }, st.ov[id]);
       if (act === 'bonus') {
         if (b.mb) ov.bonus_mb = Math.max(0, (ov.bonus_mb || 0) + b.mb); else ov.bonus_min += b.minutes || 0;
@@ -217,8 +221,8 @@
       }
       case 'rci-token': {
         const t = typeof b.token === 'string' ? b.token.trim() : null;
-        if (t === null) return fail(400, 'ожидается {"token": "…"}');
-        if (t && !/^[A-Za-z0-9._~+/=-]{16,512}$/.test(t)) return fail(400, 'токен доступа не подходит: это не похоже на токен');
+        if (t === null) return fail(400, L('ожидается {"token": "…"}', 'expected {"token": "…"}'));
+        if (t && !/^[A-Za-z0-9._~+/=-]{16,512}$/.test(t)) return fail(400, L('токен доступа не подходит: это не похоже на токен', 'the access token does not fit: this does not look like a token'));
         s.rci = { mode: 'token', token_id: (s.rci && s.rci.token_id || 2) + 1, own: !t, since: new Date().toISOString() };
         return status();
       }
@@ -228,30 +232,30 @@
   }
 
   function putConfig(b) {
-    if (!b || !b.config) return fail(400, 'ожидается {revision, config}');
-    if (b.revision && b.revision !== String(st.rev)) return fail(409, 'конфигурацию успели изменить — обновите страницу');
+    if (!b || !b.config) return fail(400, L('ожидается {revision, config}', 'expected {revision, config}'));
+    if (b.revision && b.revision !== String(st.rev)) return fail(409, L('конфигурацию успели изменить — обновите страницу', 'the configuration has changed — reload the page'));
     st.cfg = clone(b.config);
     st.rev++;
-    st.status.events = (st.status.events || []).concat({ at: new Date().toISOString(), text: 'Настройки изменены.' });
+    st.status.events = (st.status.events || []).concat({ at: new Date().toISOString(), text: L('Настройки изменены.', 'Settings changed.') });
     recompute();
     return ok({ revision: String(st.rev), config: clone(st.cfg) });
   }
 
   async function handle(method, path, q, b) {
     if (path === 'login' && method === 'POST') {
-      if (!b || !b.login || !b.password) return fail(401, 'Введите имя пользователя и пароль');
+      if (!b || !b.login || !b.password) return fail(401, L('Введите имя пользователя и пароль', 'Enter the user name and password'));
       st.login = b.login;
       return ok({ login: b.login });
     }
     if (path === 'health') return ok({ ok: true });
-    if (!st.login) return fail(401, 'нужен вход');
+    if (!st.login) return fail(401, L('нужен вход', 'sign-in required'));
     await init();
     if (path === 'logout' && method === 'POST') { st.login = ''; return ok({ ok: true }); }
     if (path === 'session' && method === 'GET') return ok({ login: st.login });
     if (method === 'GET') return get(path, q);
     if (method === 'POST') return post(path, b || {});
     if (method === 'PUT' && path === 'config') return putConfig(b);
-    return fail(405, 'метод не поддерживается');
+    return fail(405, L('метод не поддерживается', 'method not supported'));
   }
 
   window.fetch = async (input, opt = {}) => {
@@ -264,7 +268,7 @@
       [code, data] = await handle((opt.method || 'GET').toUpperCase(), url.pathname.slice('/api/'.length),
         Object.fromEntries(url.searchParams), body);
     } catch (e) {
-      [code, data] = fail(500, 'демо: ' + e.message);
+      [code, data] = fail(500, L('демо: ', 'demo: ') + e.message);
     }
     return new Response(JSON.stringify(data), { status: code, headers: { 'Content-Type': 'application/json' } });
   };
@@ -280,17 +284,21 @@
       chip.href = REPO;
       chip.target = '_blank';
       chip.rel = 'noopener';
-      chip.title = 'Демо на выдуманных данных. Изменения действуют до перезагрузки страницы. Исходный код — на GitHub';
-      chip.textContent = 'демо';
+      chip.title = L('Демо на выдуманных данных. Изменения действуют до перезагрузки страницы. Исходный код — на GitHub',
+        'Demo on made-up data. Changes last until the page is reloaded. The source code is on GitHub');
+      chip.textContent = L('демо', 'demo');
       h1.append(chip);
     }
     const hint = document.querySelector('.login-hint');
-    if (hint) hint.textContent = 'Демо: подойдут любые имя и пароль';
+    if (hint) hint.textContent = L('Демо: подойдут любые имя и пароль', 'Demo: any user name and password will do');
     const css = document.createElement('style');
     css.textContent = '.appbar h1 { display: flex; align-items: center; gap: 8px; } .demo-chip { text-decoration: none; }';
     document.head.append(css);
   });
   window.addEventListener('load', () => {
-    if (typeof toast === 'function') toast('Демо на выдуманных данных: действия и правки работают до перезагрузки страницы');
+    if (typeof toast === 'function') toast(L('Демо на выдуманных данных: действия и правки работают до перезагрузки страницы',
+      'Demo on made-up data: actions and edits work until the page is reloaded'));
+    // the other language has its own set of made-up names: start over with it (app.js calls applyLang by name)
+    if (typeof applyLang === 'function') window.applyLang = l => { setLang(l); location.reload(); };
   });
 })();
