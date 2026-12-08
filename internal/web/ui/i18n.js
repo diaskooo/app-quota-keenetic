@@ -609,11 +609,14 @@ const EN = {
   "Что блокировать": "What to block",
   "Без лимитов устройства замедлены вне интервалов ниже.": "Without limits, the devices are slowed down outside the intervals below.",
   "Задайте лимит или хотя бы один интервал — или выберите «Всегда» выше.": "Set a limit or at least one interval — or choose “Always” above.",
-  "Задайте лимит времени, лимит трафика или интервал — или выберите «Всегда».": "Set a time limit, a traffic limit or an interval — or choose “Always”."
+  "Задайте лимит времени, лимит трафика или интервал — или выберите «Всегда».": "Set a time limit, a traffic limit or an interval — or choose “Always”.",
+  "Введите название правила": "Enter the rule name",
+  "Выберите хотя бы одно приложение или категорию": "Choose at least one application or category"
 };
 
 // EN_SRV: whole server messages (internal/web, internal/service, internal/router, internal/update).
 const EN_SRV = {
+  "конфигурация не принята:": "config rejected:",
   "не удалось прочитать запрос": "could not read the request",
   "ожидается {\"minutes\": n} или {\"mb\": n}": "expected {\"minutes\": n} or {\"mb\": n}",
   "ожидается {\"minutes\": n}, n от 1 до 1440": "expected {\"minutes\": n}, n from 1 to 1440",
@@ -689,6 +692,7 @@ const EN_SRV = {
 
 // SRV_PREFIX: contexts of chained errors ("context: cause").
 const SRV_PREFIX = {
+  "разбор конфигурации": "parsing the config",
   "состояние роутера": "router state",
   "история трафика": "traffic history",
   "сохранение состояния": "saving state",

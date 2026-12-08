@@ -81,7 +81,7 @@ func (s *Service) UpdateConfig(raw []byte, ifRevision string) (string, error) {
 	}
 	if c.FillGroups(s.groupOf()) {
 		if err := c.Validate(); err != nil {
-			return "", &ConfigError{fmt.Errorf("invalid config:\n%w", err)}
+			return "", &ConfigError{fmt.Errorf("конфигурация не принята:\n%w", err)}
 		}
 	}
 	s.mu.Lock()
