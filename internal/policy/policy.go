@@ -17,7 +17,7 @@ const (
 	ReasonTraffic Reason = "traffic" // daily traffic quota used up
 	ReasonWindow  Reason = "window"  // outside allowed time windows
 	ReasonManual  Reason = "manual"  // "block now" from the UI
-	ReasonAlways  Reason = "always"  // throttle rule without limits and windows: slowed down all the time
+	ReasonAlways  Reason = "always"  // rule without limits and windows: blocked (or slowed down) all the time
 )
 
 // Overrides are the parent's manual actions for one day (persisted by store).
@@ -44,6 +44,8 @@ type Decision struct {
 	UsedBytes       int64  `json:"used_bytes"`
 	RemainingBytes  int64  `json:"remaining_bytes"`
 	InWindow        bool   `json:"in_window"`
+	// AllowedUntil is the end of "allow for N minutes" (unix seconds) while it lifts the rule; 0 otherwise.
+	AllowedUntil int64 `json:"allowed_until,omitempty"`
 }
 
 func pick(l *store.Limits, day time.Weekday) (int, bool) {
@@ -66,8 +68,8 @@ func TrafficLimitFor(r store.Rule, day time.Weekday) (int64, bool) {
 }
 
 // Evaluate decides whether the rule's targets must be blocked at local time now.
-// Precedence: service paused / rule disabled > unblock today > block now > time quota > traffic quota >
-// always (throttle rule without limits and windows) > window.
+// Precedence: service paused / rule disabled > unblock today > allow for N minutes > block now > time quota >
+// traffic quota > always (rule without limits and windows) > window.
 func Evaluate(r store.Rule, u Usage, ov Overrides, now time.Time, paused bool) Decision {
 	d := Decision{Used: u.Minutes, UsedBytes: u.Bytes, InWindow: InWindows(r.Windows, now)}
 	if limit, ok := LimitFor(r, now.Weekday()); ok {
@@ -83,13 +85,16 @@ func Evaluate(r store.Rule, u Usage, ov Overrides, now time.Time, paused bool) D
 		return d
 	case ov.UnblockToday:
 		return d
+	case ov.Allowed(now.Unix()):
+		d.AllowedUntil = ov.AllowUntil
+		return d
 	case ov.BlockNow:
 		d.Blocked, d.Reason = true, ReasonManual
 	case d.HasTimeLimit && u.Minutes >= d.Limit:
 		d.Blocked, d.Reason = true, ReasonLimit
 	case d.HasTrafficLimit && u.Bytes >= d.LimitBytes:
 		d.Blocked, d.Reason = true, ReasonTraffic
-	case r.Throttles() && !d.HasTimeLimit && !d.HasTrafficLimit && len(r.Windows) == 0:
+	case r.Always():
 		d.Blocked, d.Reason = true, ReasonAlways
 	case !d.InWindow:
 		d.Blocked, d.Reason = true, ReasonWindow

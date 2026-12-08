@@ -106,10 +106,6 @@ func TestParseConfigRejects(t *testing.T) {
 		{"limit_mb over 1 TiB", func(s string) string {
 			return strings.Replace(s, `"limit_min": {"weekday": 120, "weekend": 120}`, `"limit_mb": {"weekday": 2048, "weekend": 1048577}`, 1)
 		}, "limit_mb.weekend должно быть от 0 до 1048576"},
-		{"nothing limited", func(s string) string {
-			s = strings.Replace(s, `"limit_min": {"weekday": 120, "weekend": 120},`, ``, 1)
-			return strings.Replace(s, `"windows": [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "07:00", "to": "22:00"}]`, `"windows": []`, 1)
-		}, "правило ничего не ограничивает"},
 		{"unknown action", func(s string) string {
 			return strings.Replace(s, `"group": "kids",`, `"group": "kids", "action": "slow",`, 1)
 		}, `неизвестное действие "slow"`},
@@ -262,6 +258,32 @@ func TestSaveConfigAtomicAndKeepsOldOnInvalid(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	if len(entries) != 1 {
 		t.Errorf("temp files left behind: %v", entries)
+	}
+}
+
+func TestParseConfigBlockAlways(t *testing.T) {
+	if c, err := ParseConfig([]byte(validConfig)); err != nil || c.Rules[0].Always() {
+		t.Fatalf("a rule with a limit is not always in force: %v", err)
+	}
+	// a block rule without limits and windows blocks its targets all the time
+	cfg := strings.Replace(validConfig, `"limit_min": {"weekday": 120, "weekend": 120},`, ``, 1)
+	cfg = strings.Replace(cfg, `"windows": [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "07:00", "to": "22:00"}]`, `"windows": []`, 1)
+	c, err := ParseConfig([]byte(cfg))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if r := c.Rules[0]; !r.Always() || r.Throttles() {
+		t.Errorf("rule: %+v", r)
+	}
+}
+
+func TestOverridesForCarriesAllowance(t *testing.T) {
+	o := Overrides{Date: "2026-12-07", BonusMin: 30, BlockNow: true, AllowUntil: 1000}
+	if got := o.For("2026-12-08"); got != (Overrides{Date: "2026-12-08", AllowUntil: 1000}) {
+		t.Errorf("new day: %+v", got)
+	}
+	if !o.Allowed(999) || o.Allowed(1000) {
+		t.Error("Allowed: the allowance ends at AllowUntil")
 	}
 }
 

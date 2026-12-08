@@ -94,6 +94,41 @@ func TestEvaluate(t *testing.T) {
 	}
 }
 
+func TestEvaluateAllowFor(t *testing.T) {
+	win := store.Window{Days: allDays, From: "07:00", To: "22:00"}
+	always := rule()
+	always.LimitMin = nil
+	noon := at(1, 12, 0)
+	until := noon.Add(30 * time.Minute).Unix()
+	tests := []struct {
+		name       string
+		r          store.Rule
+		used       int
+		ov         Overrides
+		now        time.Time
+		paused     bool
+		wantBlock  bool
+		wantReason Reason
+		wantUntil  int64
+	}{
+		{"always rule lifted while allowed", always, 0, Overrides{AllowUntil: until}, noon, false, false, ReasonNone, until},
+		{"always rule back at the end", always, 0, Overrides{AllowUntil: until}, noon.Add(30 * time.Minute), false, true, ReasonAlways, 0},
+		{"allow lifts a used-up limit", rule(win), 500, Overrides{AllowUntil: until}, noon, false, false, ReasonNone, until},
+		{"allow lifts the window", rule(win), 0, Overrides{AllowUntil: at(1, 23, 30).Unix()}, at(1, 23, 0), false, false, ReasonNone, at(1, 23, 30).Unix()},
+		{"allow wins over block now", rule(win), 0, Overrides{AllowUntil: until, BlockNow: true}, noon, false, false, ReasonNone, until},
+		{"block now is back after the allowance", rule(win), 0, Overrides{AllowUntil: until, BlockNow: true}, noon.Add(time.Hour), false, true, ReasonManual, 0},
+		{"paused: nothing in force, no allowance shown", always, 0, Overrides{AllowUntil: until}, noon, true, false, ReasonNone, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Evaluate(tt.r, Usage{Minutes: tt.used}, tt.ov, tt.now, tt.paused)
+			if d.Blocked != tt.wantBlock || d.Reason != tt.wantReason || d.AllowedUntil != tt.wantUntil {
+				t.Errorf("got blocked=%v reason=%q until=%d; want %v %q %d", d.Blocked, d.Reason, d.AllowedUntil, tt.wantBlock, tt.wantReason, tt.wantUntil)
+			}
+		})
+	}
+}
+
 func TestEvaluateTrafficLimit(t *testing.T) {
 	const mb = store.MiB
 	traffic := func(weekday, weekend int, withTime bool, windows ...store.Window) store.Rule {
@@ -139,7 +174,9 @@ func TestEvaluateTrafficLimit(t *testing.T) {
 		{"throttle in window", throttle(onlyWindows(win)), Usage{}, Overrides{}, at(1, 12, 0), false, ReasonNone, 0},
 		{"throttle outside window", throttle(onlyWindows(win)), Usage{}, Overrides{}, at(1, 23, 0), true, ReasonWindow, 0},
 		{"throttle after traffic limit", throttle(traffic(1024, 2048, false)), Usage{Bytes: 1024 * mb}, Overrides{}, at(1, 12, 0), true, ReasonTraffic, 1024 * mb},
-		{"block rule without limits is never always", onlyWindows(), Usage{}, Overrides{}, at(1, 3, 0), false, ReasonNone, 0},
+		{"block rule without limits and windows: always", onlyWindows(), Usage{}, Overrides{}, at(1, 12, 0), true, ReasonAlways, 0},
+		{"block always, unblock today", onlyWindows(), Usage{}, Overrides{UnblockToday: true}, at(1, 12, 0), false, ReasonNone, 0},
+		{"block always, block now is manual", onlyWindows(), Usage{}, Overrides{BlockNow: true}, at(1, 12, 0), true, ReasonManual, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -178,9 +178,14 @@ func (s *Service) runCycle(ctx context.Context) time.Duration {
 	s.mu.Lock()
 	synced := s.status.ClockSynced
 	fast := s.fastPoll
+	now := s.now()
+	allowEnd := s.nextAllowEndLocked(now)
 	s.mu.Unlock()
 	if fast && FastPoll < interval {
 		interval = FastPoll
+	}
+	if !allowEnd.IsZero() && allowEnd.Sub(now)+time.Second < interval {
+		interval = allowEnd.Sub(now) + time.Second // the second after the allowance ends
 	}
 	if (err != nil || !synced) && s.retry < interval {
 		return s.retry
@@ -379,7 +384,7 @@ type planItem struct {
 	idx    []int
 }
 
-// buildQueriesLocked queries, per enabled rule and host, only the targets that the router has seen on the
+// buildQueriesLocked queries, per enabled rule with a limit or windows and host, only the targets that the router has seen on the
 // host within the history window of the chosen detail (queries for unseen targets only produce router log errors).
 // All traffic of a host (KindHost) is always queried: the router does not log "no data" for it.
 func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Query, []planItem) {
@@ -387,8 +392,8 @@ func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Q
 	var plan []planItem
 	groupOf := s.groupOf()
 	for _, rule := range s.cfg.Rules {
-		if !rule.Enabled {
-			continue
+		if !rule.Enabled || rule.Always() {
+			continue // a rule without limits and windows has nothing to count
 		}
 		g, ok := s.cfg.GroupByID(rule.Group)
 		if !ok {
@@ -1012,14 +1017,38 @@ func (s *Service) BonusMB(rule string, mb int) error {
 	return s.withOverrides(rule, func(o *store.Overrides) { o.BonusMB = max(0, o.BonusMB+mb) })
 }
 
-// BlockNow blocks a rule's targets until the end of the day (cancels "unblock today").
+// BlockNow blocks a rule's targets until the end of the day (cancels "unblock today" and "allow for N minutes").
 func (s *Service) BlockNow(rule string) error {
-	return s.withOverrides(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday = true, false })
+	return s.withOverrides(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday, o.AllowUntil = true, false, 0 })
 }
 
 // UnblockToday lifts limit and windows of a rule until the end of the day (cancels "block now").
 func (s *Service) UnblockToday(rule string) error {
-	return s.withOverrides(rule, func(o *store.Overrides) { o.UnblockToday, o.BlockNow = true, false })
+	return s.withOverrides(rule, func(o *store.Overrides) { o.UnblockToday, o.BlockNow, o.AllowUntil = true, false, 0 })
+}
+
+// AllowFor lifts a rule for the given minutes from now, or extends a running allowance. When it ends the rule
+// is back as it was (a limit used up, outside the windows, "block now" or always in force).
+func (s *Service) AllowFor(rule string, minutes int) error {
+	now := s.now().Unix()
+	return s.withOverrides(rule, func(o *store.Overrides) {
+		o.AllowUntil = max(now, o.AllowUntil) + int64(minutes)*60
+	})
+}
+
+// nextAllowEndLocked is the nearest end of a running "allow for N minutes" after now (zero time if none):
+// the cycle that puts the rule back runs then rather than at the next regular poll.
+func (s *Service) nextAllowEndLocked(now time.Time) time.Time {
+	var next int64
+	for _, r := range s.cfg.Rules {
+		if u := s.st.Overrides[r.ID].AllowUntil; u > now.Unix() && (next == 0 || u < next) {
+			next = u
+		}
+	}
+	if next == 0 {
+		return time.Time{}
+	}
+	return time.Unix(next, 0)
 }
 
 // ResetOverrides clears today's manual actions of a rule.
@@ -1140,6 +1169,10 @@ type RuleStatus struct {
 	// Action is "block" or "throttle"; for "throttle" Blocked means the devices are slowed down to Throttle.
 	Action   string          `json:"action"`
 	Throttle *store.Throttle `json:"throttle_kbps,omitempty"`
+	// Always: the rule has neither limits nor windows and is in force all the time (store.Rule.Always).
+	Always bool `json:"always,omitempty"`
+	// AllowedUntil is the end of "allow for N minutes" (unix seconds) while it lifts the rule.
+	AllowedUntil int64 `json:"allowed_until,omitempty"`
 }
 
 // QoSStatus is an IntelliQoS schedule entry now: Active while in its windows (and not paused).
@@ -1185,7 +1218,8 @@ func (s *Service) updateStatusLocked(now time.Time) {
 			HasTimeLimit: d.HasTimeLimit, HasTrafficLimit: d.HasTrafficLimit,
 			LimitBytes: d.LimitBytes, UsedBytes: d.UsedBytes, RemainingBytes: d.RemainingBytes,
 			Blocked: d.Blocked, Reason: d.Reason, InWindow: d.InWindow,
-			Overrides: s.st.Overrides[r.ID].For(date), Action: store.ActionBlock}
+			Overrides: s.st.Overrides[r.ID].For(date), Action: store.ActionBlock,
+			Always: r.Always(), AllowedUntil: d.AllowedUntil}
 		if r.Throttles() {
 			rs.Action, rs.Throttle = store.ActionThrottle, r.Throttle
 		}

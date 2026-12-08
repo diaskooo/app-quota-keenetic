@@ -86,15 +86,22 @@ type Overrides struct {
 	BonusMB      int    `json:"bonus_mb,omitempty"`
 	BlockNow     bool   `json:"block_now"`
 	UnblockToday bool   `json:"unblock_today"`
+	// AllowUntil lifts the rule until this moment (unix seconds): "allow for N minutes". It is a moment, not
+	// a part of the day, so it outlives midnight.
+	AllowUntil int64 `json:"allow_until,omitempty"`
 }
 
-// For returns the overrides if they belong to date, otherwise empty overrides for date.
+// For returns the overrides if they belong to date, otherwise empty overrides for date
+// (an "allow for N minutes" carries over: it may end after midnight).
 func (o Overrides) For(date string) Overrides {
 	if o.Date != date {
-		return Overrides{Date: date}
+		return Overrides{Date: date, AllowUntil: o.AllowUntil}
 	}
 	return o
 }
+
+// Allowed reports whether "allow for N minutes" lifts the rule at unix time now.
+func (o Overrides) Allowed(now int64) bool { return now < o.AllowUntil }
 
 // Interval is a half-open minute range [From, To); To == 0 means still open.
 type Interval struct {

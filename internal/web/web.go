@@ -45,6 +45,8 @@ type Controller interface {
 	BonusMB(rule string, mb int) error
 	BlockNow(rule string) error
 	UnblockToday(rule string) error
+	// AllowFor lifts a rule for the given minutes (extends a running allowance).
+	AllowFor(rule string, minutes int) error
 	ResetOverrides(rule string) error
 	SetPaused(paused bool)
 	Apply(ctx context.Context) error
@@ -142,6 +144,16 @@ func NewHandler(c Controller, now func() time.Time) http.Handler {
 	}))
 	mux.HandleFunc("POST /api/rules/{id}/block", ruleAction(func(rule string, _ []byte) error { return c.BlockNow(rule) }))
 	mux.HandleFunc("POST /api/rules/{id}/unblock", ruleAction(func(rule string, _ []byte) error { return c.UnblockToday(rule) }))
+	// allow: {"minutes": n} lifts the rule for n minutes from now (or extends a running allowance)
+	mux.HandleFunc("POST /api/rules/{id}/allow", ruleAction(func(rule string, body []byte) error {
+		var req struct {
+			Minutes int `json:"minutes"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil || req.Minutes < 1 || req.Minutes > 1440 {
+			return errBadRequestf(`ожидается {"minutes": n}, n от 1 до 1440`)
+		}
+		return c.AllowFor(rule, req.Minutes)
+	}))
 	mux.HandleFunc("POST /api/rules/{id}/reset", ruleAction(func(rule string, _ []byte) error { return c.ResetOverrides(rule) }))
 	mux.HandleFunc("POST /api/pause", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

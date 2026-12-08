@@ -85,6 +85,9 @@
     });
   }
 
+  // isAlways: a rule without limits and windows is in force all the time
+  const isAlways = r => !r.limit_min && !r.limit_mb && !(r.windows || []).length;
+
   function evaluate(r, u, ov, now, paused) {
     const weekend = now.getDay() === 0 || now.getDay() === 6;
     const pick = l => l ? (weekend ? l.weekend : l.weekday) : null;
@@ -107,10 +110,11 @@
     }
     const block = reason => Object.assign(d, { blocked: true, reason });
     if (paused || !r.enabled || ov.unblock_today) return d;
+    if (now.getTime() / 1000 < (ov.allow_until || 0)) return Object.assign(d, { allowed_until: ov.allow_until });
     if (ov.block_now) return block('manual');
     if (d.has_time_limit && u.m >= d.limit_min) return block('limit');
     if (d.has_traffic_limit && u.b >= d.limit_bytes) return block('traffic');
-    if (r.action === 'throttle' && !d.has_time_limit && !d.has_traffic_limit && !(r.windows || []).length) return block('always');
+    if (isAlways(r)) return block('always');
     if (!d.in_window) return block('window');
     return d;
   }
@@ -138,6 +142,7 @@
       const out = Object.assign({ id: r.id, name: r.name, group: r.group, enabled: r.enabled }, d,
         { overrides: ov, hosts, action: r.action === 'throttle' ? 'throttle' : 'block' });
       if (!out.reason) delete out.reason;
+      if (isAlways(r)) out.always = true;
       if (r.action === 'throttle') out.throttle_kbps = r.throttle_kbps;
       return out;
     }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -199,15 +204,21 @@
 
   function post(path, b) {
     const s = st.status;
-    const rule = path.match(/^rules\/([^/]+)\/(bonus|block|unblock|reset)$/);
+    const rule = path.match(/^rules\/([^/]+)\/(bonus|block|unblock|allow|reset)$/);
     if (rule) {
       const [, id, act] = rule;
       if (!st.cfg.rules.some(r => r.id === id)) return fail(404, L(`правила ${id} нет`, `no rule ${id}`));
       const ov = Object.assign({ bonus_min: 0, block_now: false, unblock_today: false }, st.ov[id]);
       if (act === 'bonus') {
         if (b.mb) ov.bonus_mb = Math.max(0, (ov.bonus_mb || 0) + b.mb); else ov.bonus_min += b.minutes || 0;
-      } else if (act === 'block') Object.assign(ov, { block_now: true, unblock_today: false });
-      else if (act === 'unblock') Object.assign(ov, { block_now: false, unblock_today: true });
+      } else if (act === 'block') Object.assign(ov, { block_now: true, unblock_today: false, allow_until: 0 });
+      else if (act === 'unblock') Object.assign(ov, { block_now: false, unblock_today: true, allow_until: 0 });
+      else if (act === 'allow') {
+        // counted from noon: the demo evaluates its rules at noon (see recompute)
+        if (!(b.minutes >= 1 && b.minutes <= 1440)) return fail(400, L('ожидается {"minutes": n}, n от 1 до 1440', 'expected {"minutes": n}, n from 1 to 1440'));
+        const noon = new Date(); noon.setHours(12, 0, 0, 0);
+        ov.allow_until = Math.max(noon.getTime() / 1000, ov.allow_until || 0) + b.minutes * 60;
+      }
       st.ov[id] = act === 'reset' ? {} : ov;
       return status();
     }
