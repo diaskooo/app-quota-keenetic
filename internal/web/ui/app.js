@@ -500,21 +500,21 @@ function editRule(r) {
 
 // the rule editor is the panel's edit dialog; the draft lives in S.draft while it is open
 function openRuleEditor() {
-  S.draftErr = '';
+  S.draftErr = S.draftNameErr = '';
   const d = S.draft;
   openModal(d._new ? tx('Новое правило') : d.name, ruleEditorBody, () => [
     h('div', { class: 'err', role: 'alert' }, S.draftErr),
     d._new ? null : h('button', { class: 'btn del', 'aria-label': tx('Удалить правило'), onclick: deleteDraftRule }, ICON.trash(), h('span', {}, tx('Удалить правило'))),
     h('button', { class: 'btn', onclick: closeModal }, tx('Отмена')),
     h('button', { class: 'btn primary', onclick: saveDraft }, d._new ? tx('Создать') : tx('Сохранить')),
-  ], { onclose: () => { S.draft = null; S.draftErr = ''; render(); } });
+  ], { onclose: () => { S.draft = null; S.draftErr = S.draftNameErr = ''; render(); } });
 }
 
 async function deleteDraftRule() {
   const d = S.draft;
   if (!d || !confirm(tx('Удалить правило «{0}»? Блокировки по нему будут сняты.', d.name))) return;
   const err = await saveConfig(c => { c.rules = c.rules.filter(x => x.id !== d.id); }, tx('Правило удалено'));
-  if (err) { S.draftErr = err; render(); return; }
+  if (err) { draftFail(ruleError(err, d.id)); return; }
   closeModal();
 }
 
@@ -695,7 +695,7 @@ function ruleEditorBody() {
 
   return [
     h('section', {}, h('h2', {}, tx('Основные настройки')),
-      field(tx('Название'), h('input', { type: 'text', value: d.name, maxlength: 60, placeholder: ' ', oninput: e => { d.name = e.target.value; } }), tx('Например: YouTube детям')),
+      nameField(d),
       field(tx('Для каких устройств'), h('select', { onchange: e => { d.group = e.target.value; } },
         S.cfg.groups.map(g => h('option', { value: g.id, selected: g.id === d.group ? 'selected' : null }, g.name + ' (' + tx('{0} устр.', g.hosts.length) + ')')))),
       h('div', { class: 'checks' }, check(tx('Правило включено'), { checked: d.enabled, onchange: e => { d.enabled = e.target.checked; } }))),
@@ -749,11 +749,56 @@ async function runSearch(q, box) {
   }));
 }
 
+// nameField: the rule name; an empty one is shown as an error right at the field (red frame, the message in place
+// of the hint) until something is typed
+function nameField(d) {
+  const hint = tx('Например: YouTube детям');
+  const input = h('input', {
+    type: 'text', id: 'rule-name', value: d.name, maxlength: 60, placeholder: ' ', 'aria-invalid': S.draftNameErr ? 'true' : null,
+    oninput: e => {
+      d.name = e.target.value;
+      if (!S.draftNameErr || !d.name.trim()) return;
+      S.draftNameErr = '';
+      f.classList.remove('bad');
+      input.removeAttribute('aria-invalid');
+      Object.assign(note, { textContent: hint, className: 'hint' });
+      note.removeAttribute('role');
+    },
+  });
+  const f = field(tx('Название'), input, S.draftNameErr || hint, S.draftNameErr ? 'bad' : null);
+  const note = f.querySelector('.hint');
+  if (S.draftNameErr) { note.classList.add('err'); note.setAttribute('role', 'alert'); }
+  return f;
+}
+
+// ruleError: a config error as the rule editor shows it — without the header and, for the edited rule, without
+// its path in the config ("rules[3] (r1): пустое имя" → "пустое имя")
+function ruleError(msg, id) {
+  const path = /^rules\[\d+\] \(([^)]*)\): /;
+  return String(msg).split('\n')
+    .filter(l => !/^(конфигурация не принята|config rejected):$/.test(l))
+    .map(l => { const m = l.match(path); return m && m[1] === id ? l.slice(m[0].length) : l; })
+    .join('\n');
+}
+
+// draftFail shows a problem of the rule being edited; focus brings its field into view (it may be scrolled away)
+function draftFail(msg, focus) {
+  // the name's error is shown at the field itself, the others above the buttons
+  S.draftNameErr = focus === 'rule-name' ? msg : '';
+  S.draftErr = focus === 'rule-name' ? '' : msg;
+  render();
+  const el = focus && document.getElementById(focus);
+  if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); }
+}
+
 async function saveDraft() {
   const d = clone(S.draft);
+  d.name = (d.name || '').trim();
+  if (!d.name) { draftFail(tx('Введите название правила'), 'rule-name'); return; }
+  if (!d.targets.length) { draftFail(tx('Выберите хотя бы одно приложение или категорию')); return; }
   const isNew = d._new;
   // "by limits" without any limit or window would be in force all the time: that is the "always" choice
-  if (!d._always && isAlways(d)) { S.draftErr = tx('Задайте лимит времени, лимит трафика или интервал — или выберите «Всегда».'); render(); return; }
+  if (!d._always && isAlways(d)) { draftFail(tx('Задайте лимит времени, лимит трафика или интервал — или выберите «Всегда».')); return; }
   delete d._new;
   delete d._appTargets;
   delete d._always;
@@ -767,7 +812,7 @@ async function saveDraft() {
     const i = c.rules.findIndex(x => x.id === d.id);
     if (i >= 0) c.rules[i] = d; else c.rules.push(d);
   }, isNew ? tx('Правило создано') : tx('Правило сохранено'));
-  if (err) { S.draftErr = err; render(); return; }
+  if (err) { draftFail(ruleError(err, d.id)); return; }
   closeModal(); // clears the draft and renders the list
 }
 

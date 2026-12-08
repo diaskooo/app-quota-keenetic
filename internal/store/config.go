@@ -483,11 +483,11 @@ func ParseConfig(raw []byte) (*Config, error) {
 	dec.DisallowUnknownFields()
 	var c Config
 	if err := dec.Decode(&c); err != nil {
-		return nil, fmt.Errorf("decode config: %w", err)
+		return nil, fmt.Errorf("разбор конфигурации: %w", err)
 	}
 	c.ApplyDefaults()
 	if err := c.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid config:\n%w", err)
+		return nil, fmt.Errorf("конфигурация не принята:\n%w", err)
 	}
 	return &c, nil
 }
@@ -495,7 +495,7 @@ func ParseConfig(raw []byte) (*Config, error) {
 // SaveConfig validates and atomically writes the config.
 func SaveConfig(path string, c *Config) error {
 	if err := c.Validate(); err != nil {
-		return fmt.Errorf("invalid config:\n%w", err)
+		return fmt.Errorf("конфигурация не принята:\n%w", err)
 	}
 	raw, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
