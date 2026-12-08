@@ -46,7 +46,7 @@ var hostNames = map[string]string{tablet: "Планшет", phone: "Телефо
 // texts are the made-up names and messages of the demo in English; the Russian text is the key, as in the UI.
 var texts = map[string]map[string]string{"en": {
 	"Планшет": "Tablet", "Телефон": "Phone", "Ноутбук": "Laptop", "Телевизор": "TV",
-	"Дети": "Kids", "Гостиная": "Living room", "Игры": "Games", "Загрузки": "Downloads", "Соцсети": "Social", "Весь интернет": "All internet",
+	"Дети": "Kids", "Гостиная": "Living room", "Игры": "Games", "Загрузки": "Downloads", "Торренты": "Torrents", "Соцсети": "Social", "Весь интернет": "All internet",
 	"Игры: лимит исчерпан, доступ закрыт.": "Games: limit used up, access closed.",
 	"TikTok: добавлено 15 мин.":            "TikTok: 15 min added.",
 	"Настройки изменены.":                  "Settings changed.",
@@ -153,6 +153,9 @@ func newDemo(lang string) *demo {
 			{ID: "downloads", Name: d.t("Загрузки"), Enabled: true, Group: "kids",
 				Targets: []store.Target{{Kind: router.KindApplication, ID: 512, Short: "steam", Group: 2050}},
 				LimitMB: &store.Limits{Weekday: 2048, Weekend: 5120}},
+			// no limits and no windows: blocked all the time
+			{ID: "torrents", Name: d.t("Торренты"), Enabled: true, Group: "kids",
+				Targets: []store.Target{{Kind: router.KindApplication, ID: 61, Short: "bittorrent"}}},
 			{ID: "social", Name: d.t("Соцсети"), Enabled: true, Group: "kids",
 				Targets:  []store.Target{{Kind: router.KindGroup, ID: 2061, Short: "social-networks"}},
 				LimitMin: &store.Limits{Weekday: 60, Weekend: 90},
@@ -234,7 +237,8 @@ func (d *demo) refresh(now time.Time) {
 			Limit: dec.Limit, Used: dec.Used, Remaining: dec.Remaining,
 			HasTimeLimit: dec.HasTimeLimit, HasTrafficLimit: dec.HasTrafficLimit,
 			LimitBytes: dec.LimitBytes, UsedBytes: dec.UsedBytes, RemainingBytes: dec.RemainingBytes,
-			Blocked: dec.Blocked, Reason: dec.Reason, InWindow: dec.InWindow, Overrides: ov, Hosts: hosts, Action: store.ActionBlock}
+			Blocked: dec.Blocked, Reason: dec.Reason, InWindow: dec.InWindow, Overrides: ov, Hosts: hosts, Action: store.ActionBlock,
+			Always: r.Always(), AllowedUntil: dec.AllowedUntil}
 		if r.Throttles() {
 			rs.Action, rs.Throttle = store.ActionThrottle, r.Throttle
 		}
@@ -274,10 +278,17 @@ func (d *demo) Bonus(rule string, minutes int) error {
 	return d.override(rule, func(o *store.Overrides) { o.BonusMin += minutes })
 }
 func (d *demo) BlockNow(rule string) error {
-	return d.override(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday = true, false })
+	return d.override(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday, o.AllowUntil = true, false, 0 })
 }
 func (d *demo) UnblockToday(rule string) error {
-	return d.override(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday = false, true })
+	return d.override(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday, o.AllowUntil = false, true, 0 })
+}
+
+// AllowFor counts from noon: the demo evaluates its rules at noon (see refresh).
+func (d *demo) AllowFor(rule string, minutes int) error {
+	now := time.Now()
+	noon := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location()).Unix()
+	return d.override(rule, func(o *store.Overrides) { o.AllowUntil = max(noon, o.AllowUntil) + int64(minutes)*60 })
 }
 func (d *demo) ResetOverrides(rule string) error {
 	d.mu.Lock()

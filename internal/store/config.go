@@ -115,7 +115,8 @@ type Window struct {
 }
 
 // Rule is a daily quota for a set of targets applied to a group: active minutes (LimitMin), traffic (LimitMB)
-// or both — the targets are blocked once either is used up — and allowed time windows.
+// or both — the targets are blocked once either is used up — and allowed time windows. A rule with neither
+// limits nor windows is in force all the time (Always).
 type Rule struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -137,6 +138,10 @@ const (
 	ActionBlock    = "block"
 	ActionThrottle = "throttle"
 )
+
+// Always reports whether the rule is in force all the time: it has no limits and no windows, so its targets
+// are blocked (or, for action "throttle", its devices slowed down) until the parent lifts it.
+func (r Rule) Always() bool { return r.LimitMin == nil && r.LimitMB == nil && len(r.Windows) == 0 }
 
 // Throttles reports whether the rule slows the devices down instead of blocking its targets.
 func (r Rule) Throttles() bool { return r.Action == ActionThrottle }
@@ -350,11 +355,9 @@ func (c *Config) Validate() error {
 		}
 		switch r.Action {
 		case "", ActionBlock:
+			// without limits and windows the targets are blocked all the time
 			if r.Throttle != nil {
 				add("%s: throttle_kbps задаётся только для action \"throttle\"", where)
-			}
-			if r.LimitMin == nil && r.LimitMB == nil && len(r.Windows) == 0 {
-				add("%s: правило ничего не ограничивает — задайте лимит времени, лимит трафика или интервалы", where)
 			}
 		case ActionThrottle:
 			// without limits and windows the devices are slowed down all the time

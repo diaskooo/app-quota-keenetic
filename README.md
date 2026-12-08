@@ -22,7 +22,8 @@ KeeneticOS can block applications on a schedule, but has no "N minutes a day" li
 - **Block or slow down.** When the limit is used up, the application is blocked. Instead of blocking, you can slow down
   the device's internet — including by a limit on the device's total traffic.
 - **Scheduled priorities** — during working hours video gets a low IntelliQoS priority across the whole network.
-- **Manual control for today:** +15/30/60 minutes, +500 MB/1 GB, block or allow until the end of the day, pause.
+- **Always blocked** — for example, torrents or TikTok are never allowed; open them for 30 minutes or an hour when needed.
+- **Manual control for today:** +15/30/60 minutes, +500 MB/1 GB, allow for 30 min / 1 h, block or allow until the end of the day, pause.
 - **History and traffic:** minutes and traffic per day for up to 90 days, traffic by device, application and category.
 - **Log:** when rules and priority schedules triggered over the last 7 days, why, and when they were lifted.
 - **Web interface** in the style of the Keenetic panel, installs on a phone as an app; sign-in with a Keenetic user's password.

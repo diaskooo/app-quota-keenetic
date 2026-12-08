@@ -25,6 +25,7 @@ const (
 	CauseDisabled = "disabled" // the rule or schedule entry was switched off
 	CauseDeleted  = "deleted"  // the rule or schedule entry was removed
 	CauseUnblock  = "unblock"  // "unblock today"
+	CauseAllow    = "allow"    // "allow for N minutes"
 	CauseDay      = "day"      // a new day reset the limits and the manual block
 	CauseWindow   = "window"   // an allowed window began (rule) or the schedule window ended (qos)
 	CauseLimit    = "limit"    // the limit was raised: a bonus or a rule edit

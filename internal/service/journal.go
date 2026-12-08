@@ -36,7 +36,6 @@ func (s *Service) Journal() Journal {
 func (s *Service) journalLocked(now time.Time, decisions map[string]policy.Decision, qos map[string]int) {
 	at := now.Unix()
 	dry := s.modeLocked() != ModeRun
-	date, _, _ := usage.Day(now, s.zone)
 	add := func(e store.JournalEntry) {
 		e.At, e.DryRun = at, dry
 		s.st.AddJournal(e)
@@ -62,7 +61,7 @@ func (s *Service) journalLocked(now time.Time, decisions map[string]policy.Decis
 			s.st.FiredRules[r.ID] = prev
 		case !d.Blocked && was:
 			e.Event, e.Prev, e.Since = store.JournalOff, prev.Reason, prev.Since
-			e.Cause = s.ruleOffCauseLocked(r, prev, date)
+			e.Cause = s.ruleOffCauseLocked(r, prev, now)
 			add(e)
 			delete(s.st.FiredRules, r.ID)
 		}
@@ -119,14 +118,18 @@ func (s *Service) journalLocked(now time.Time, decisions map[string]policy.Decis
 }
 
 // ruleOffCauseLocked tells why a rule that was in force (for prev.Reason) is no longer.
-func (s *Service) ruleOffCauseLocked(r store.Rule, prev store.Firing, date string) string {
+func (s *Service) ruleOffCauseLocked(r store.Rule, prev store.Firing, now time.Time) string {
+	date, _, _ := usage.Day(now, s.zone)
+	ov := s.st.Overrides[r.ID].For(date)
 	switch {
 	case s.st.Paused || !s.cfg.Enabled || s.st.Uninstalled:
 		return store.CausePaused
 	case !r.Enabled:
 		return store.CauseDisabled
-	case s.st.Overrides[r.ID].For(date).UnblockToday:
+	case ov.UnblockToday:
 		return store.CauseUnblock
+	case ov.Allowed(now.Unix()):
+		return store.CauseAllow
 	}
 	sinceDate, _, _ := usage.Day(time.Unix(prev.Since, 0), s.zone)
 	newDay := sinceDate != date

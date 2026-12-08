@@ -107,8 +107,12 @@ func (f *fakeCtl) Bonus(rule string, m int) error {
 	f.calls = append(f.calls, "bonus-amount:"+itoa(m))
 	return f.rule("bonus", rule)
 }
-func (f *fakeCtl) BlockNow(rule string) error       { return f.rule("block", rule) }
-func (f *fakeCtl) UnblockToday(rule string) error   { return f.rule("unblock", rule) }
+func (f *fakeCtl) BlockNow(rule string) error     { return f.rule("block", rule) }
+func (f *fakeCtl) UnblockToday(rule string) error { return f.rule("unblock", rule) }
+func (f *fakeCtl) AllowFor(rule string, minutes int) error {
+	f.calls = append(f.calls, "allow-minutes:"+itoa(minutes))
+	return f.rule("allow", rule)
+}
 func (f *fakeCtl) ResetOverrides(rule string) error { return f.rule("reset", rule) }
 func (f *fakeCtl) SetPaused(p bool) {
 	f.calls = append(f.calls, map[bool]string{true: "pause:true", false: "pause:false"}[p])
@@ -214,6 +218,10 @@ func TestActions(t *testing.T) {
 		{"bonus empty", "/api/rules/youtube/bonus", `{}`, http.StatusBadRequest, nil},
 		{"block", "/api/rules/youtube/block", ``, http.StatusOK, []string{"block:youtube", "apply"}},
 		{"unblock", "/api/rules/youtube/unblock", ``, http.StatusOK, []string{"unblock:youtube", "apply"}},
+		{"allow", "/api/rules/youtube/allow", `{"minutes":30}`, http.StatusOK, []string{"allow-minutes:30", "allow:youtube", "apply"}},
+		{"allow zero rejected", "/api/rules/youtube/allow", `{"minutes":0}`, http.StatusBadRequest, nil},
+		{"allow too long", "/api/rules/youtube/allow", `{"minutes":1441}`, http.StatusBadRequest, nil},
+		{"allow empty", "/api/rules/youtube/allow", ``, http.StatusBadRequest, nil},
 		{"reset", "/api/rules/youtube/reset", ``, http.StatusOK, []string{"reset:youtube", "apply"}},
 		{"unknown rule", "/api/rules/nope/block", ``, http.StatusNotFound, []string{"block:nope"}},
 		{"pause", "/api/pause", `{"paused":true}`, http.StatusOK, []string{"pause:true", "apply"}},
