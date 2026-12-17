@@ -2,9 +2,33 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/diaskooo/app-quota-keenetic/internal/service"
 )
+
+func TestHomeAuthEndpoint(t *testing.T) {
+	tests := []struct {
+		name  string
+		addrs []service.LANAddr
+		err   error
+		want  string
+	}{
+		{"home segment", []service.LANAddr{{IP: "10.1.30.1", Interface: "br1"}, {IP: "192.168.5.1", Interface: "br0"}}, nil, "http://192.168.5.1/auth"},
+		{"only other segments", []service.LANAddr{{IP: "10.1.30.1", Interface: "br1"}}, nil, ""},
+		{"interfaces unavailable", nil, errors.New("boom"), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := homeAuthEndpoint(func() ([]service.LANAddr, error) { return tt.addrs, tt.err })
+			if got != tt.want {
+				t.Errorf("endpoint = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestRun(t *testing.T) {
 	tests := []struct {

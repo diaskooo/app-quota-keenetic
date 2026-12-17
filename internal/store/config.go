@@ -116,7 +116,8 @@ type Window struct {
 
 // Rule is a daily quota for a set of targets applied to a group: active minutes (LimitMin), traffic (LimitMB)
 // or both — the targets are blocked once either is used up — and allowed time windows. A rule with neither
-// limits nor windows is in force all the time (Always).
+// limits nor windows is in force all the time (Always). A rule with ActiveWindows is the opposite of Windows: it is
+// in force during them and at no other time (Scheduled), so it has no limits or Windows.
 type Rule struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -127,6 +128,7 @@ type Rule struct {
 	LimitMin       *Limits  `json:"limit_min,omitempty"`       // nil = no time limit
 	LimitMB        *Limits  `json:"limit_mb,omitempty"`        // nil = no traffic limit
 	Windows        []Window `json:"windows,omitempty"`         // empty = allowed all day
+	ActiveWindows  []Window `json:"active_windows,omitempty"`  // when a scheduled rule is in force
 	// Action is what happens while the rule is in force (a limit used up, outside the windows, "block now"):
 	// block the targets (default) or slow down the devices of the group as a whole.
 	Action   string    `json:"action,omitempty"`
@@ -141,7 +143,15 @@ const (
 
 // Always reports whether the rule is in force all the time: it has no limits and no windows, so its targets
 // are blocked (or, for action "throttle", its devices slowed down) until the parent lifts it.
-func (r Rule) Always() bool { return r.LimitMin == nil && r.LimitMB == nil && len(r.Windows) == 0 }
+func (r Rule) Always() bool { return !r.Scheduled() && !r.limited() }
+
+// Scheduled reports whether the rule is in force exactly during its ActiveWindows.
+func (r Rule) Scheduled() bool { return len(r.ActiveWindows) > 0 }
+
+// Counts reports whether the rule depends on use: an always or a scheduled rule has nothing to count.
+func (r Rule) Counts() bool { return !r.Scheduled() && r.limited() }
+
+func (r Rule) limited() bool { return r.LimitMin != nil || r.LimitMB != nil || len(r.Windows) > 0 }
 
 // Throttles reports whether the rule slows the devices down instead of blocking its targets.
 func (r Rule) Throttles() bool { return r.Action == ActionThrottle }
@@ -389,7 +399,11 @@ func (c *Config) Validate() error {
 		}
 		checkLimits("limit_min", r.LimitMin, 1440)
 		checkLimits("limit_mb", r.LimitMB, MaxLimitMB)
-		checkWindows(where, r.Windows, add)
+		checkWindows(where+" windows", r.Windows, add)
+		checkWindows(where+" active_windows", r.ActiveWindows, add)
+		if r.Scheduled() && r.limited() {
+			add("%s: active_windows нельзя сочетать с лимитами и windows — сделайте второе правило", where)
+		}
 	}
 
 	qos := map[string]bool{}
@@ -408,14 +422,14 @@ func (c *Config) Validate() error {
 		if len(q.Windows) == 0 {
 			add("%s: не заданы интервалы времени", where)
 		}
-		checkWindows(where, q.Windows, add)
+		checkWindows(where+" windows", q.Windows, add)
 	}
 	return errors.Join(errs...)
 }
 
 func checkWindows(where string, ws []Window, add func(string, ...any)) {
 	for wi, w := range ws {
-		ww := fmt.Sprintf("%s windows[%d]", where, wi)
+		ww := fmt.Sprintf("%s[%d]", where, wi)
 		if len(w.Days) == 0 {
 			add("%s: не указаны дни", ww)
 		}

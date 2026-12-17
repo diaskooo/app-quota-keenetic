@@ -200,3 +200,57 @@ func TestAuthenticateNDW4(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthenticateFallsBackToHomeAddress(t *testing.T) {
+	answer := func(code int) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) })
+	}
+	router := func() http.Handler { return &ndw4Server{login: "parent", password: "s3cret", iter: 2, memcost: 8} }
+	tests := []struct {
+		name         string
+		main, home   http.Handler // home nil = no home-network address
+		password     string
+		want         error
+		wantErr      string // text of an error other than bad credentials
+		wantHomeUsed bool
+	}{
+		{"remote access closed", answer(http.StatusForbidden), router(), "s3cret", nil, "", true},
+		{"remote access closed, wrong password", answer(http.StatusForbidden), router(), "nope", ErrBadCredentials, "", true},
+		{"main endpoint works", router(), router(), "s3cret", nil, "", false},
+		{"wrong password is not tried twice", router(), router(), "nope", ErrBadCredentials, "", false},
+		{"no home address", answer(http.StatusForbidden), nil, "s3cret", nil, "HTTP 403", false},
+		{"both refuse", answer(http.StatusForbidden), answer(http.StatusForbidden), "s3cret", nil, "HTTP 403", true},
+		// an endpoint that asks for no password must not let anybody in, the home address included
+		{"home address without a challenge", answer(http.StatusForbidden), answer(http.StatusOK), "s3cret", nil, "HTTP 200", true},
+		{"only 403 falls back", answer(http.StatusOK), router(), "s3cret", nil, "HTTP 200", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			main := httptest.NewServer(tt.main)
+			defer main.Close()
+			c := NewRCI(main.URL + "/rci/")
+			c.AuthEndpoint = main.URL + "/auth"
+			homeUsed := false
+			c.AuthFallback = func() string { return "" }
+			if tt.home != nil {
+				home := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					homeUsed = true
+					tt.home.ServeHTTP(w, r)
+				}))
+				defer home.Close()
+				c.AuthFallback = func() string { return home.URL + "/auth" }
+			}
+			err := c.Authenticate(context.Background(), "parent", tt.password)
+			if tt.wantErr != "" {
+				if err == nil || errors.Is(err, ErrBadCredentials) || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("err = %v, want %q", err, tt.wantErr)
+				}
+			} else if !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+			if homeUsed != tt.wantHomeUsed {
+				t.Errorf("home address used = %v, want %v", homeUsed, tt.wantHomeUsed)
+			}
+		})
+	}
+}

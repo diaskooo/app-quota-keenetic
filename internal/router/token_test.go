@@ -643,6 +643,25 @@ func TestAuthenticateIssuesTokenThroughSession(t *testing.T) {
 	}
 }
 
+func TestAuthenticateIssuesTokenThroughHomeAddress(t *testing.T) {
+	// remote access closed: /auth on the loopback answers 403, the token is issued where the login succeeded
+	tr := newTokenRouter(false)
+	tc, srv := newTokenClient(t, tr, false)
+	closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer closed.Close()
+	tc.c.AuthEndpoint = closed.URL + "/auth"
+	tc.c.AuthFallback = func() string { return srv.URL + "/auth" }
+	if err := tc.query(t); !errors.Is(err, ErrRCIAuth) {
+		t.Fatalf("err = %v, want ErrRCIAuth", err)
+	}
+	if err := tc.c.Authenticate(context.Background(), "admin", "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tc.query(t); err != nil {
+		t.Errorf("request after login: %v", err)
+	}
+}
+
 func TestParseNdmcToken(t *testing.T) {
 	tests := []struct {
 		name, out string

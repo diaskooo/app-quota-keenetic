@@ -28,6 +28,7 @@ const (
 	CauseAllow    = "allow"    // "allow for N minutes"
 	CauseDay      = "day"      // a new day reset the limits and the manual block
 	CauseWindow   = "window"   // an allowed window began (rule) or the schedule window ended (qos)
+	CauseSchedule = "schedule" // the active window of a scheduled rule ended
 	CauseLimit    = "limit"    // the limit was raised: a bonus or a rule edit
 	CauseCancel   = "cancel"   // the manual block was cancelled
 	CauseChanged  = "changed"  // the rule's settings no longer ask for it

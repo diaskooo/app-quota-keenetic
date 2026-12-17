@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -25,8 +26,19 @@ import (
 )
 
 // DefaultAuthEndpoint is the login endpoint of the router's web interface (port 80). Unlike RCI on port 79,
-// it checks the password of a Keenetic user.
+// it checks the password of a Keenetic user. While remote access to the web interface is closed or HTTPS-only
+// (ip http security-level private / public ssl), the router answers 403 here: see RCI.AuthFallback.
 const DefaultAuthEndpoint = "http://127.0.0.1/auth"
+
+// noChallengeError means the endpoint did not ask for a password, so it cannot check one.
+type noChallengeError struct {
+	status   int
+	endpoint string
+}
+
+func (e *noChallengeError) Error() string {
+	return fmt.Sprintf("auth: роутер не выдал запрос пароля (HTTP %d) на %s — проверить пароль нельзя", e.status, e.endpoint)
+}
 
 // ErrBadCredentials means the router rejected the login or password.
 var ErrBadCredentials = errors.New("неверное имя пользователя или пароль")
@@ -50,7 +62,18 @@ func (c *RCI) Authenticate(ctx context.Context, login, password string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.check(ctx, login, password); err != nil {
+	err = a.check(ctx, login, password)
+	var refused *noChallengeError
+	if errors.As(err, &refused) && refused.status == http.StatusForbidden && c.AuthFallback != nil {
+		if fallback := c.AuthFallback(); fallback != "" {
+			if a, err = newAuthClient(c.Client, fallback); err != nil {
+				return err
+			}
+			a.cl.Transport = loopbackTransport()
+			err = a.check(ctx, login, password)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	// the router refuses RCI and automatic issuing failed: the session of this login can issue a token
@@ -58,6 +81,14 @@ func (c *RCI) Authenticate(ctx context.Context, login, password string) error {
 		c.issueBySession(ctx, a, login)
 	}
 	return nil
+}
+
+// loopbackTransport connects from 127.0.0.1 to the router's own home-network address. The router decides on
+// access by the destination address, but its lockout policy counts failed logins by the source: from the
+// home-network address a few wrong passwords could make the router block itself.
+func loopbackTransport() *http.Transport {
+	d := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}}
+	return &http.Transport{DialContext: d.DialContext, DisableKeepAlives: true}
 }
 
 // issueBySession issues an RCI access token through the web-interface session of a successful login and
@@ -135,7 +166,7 @@ func (a *authClient) offer(ctx context.Context) (authOffer, error) {
 		return authOffer{}, err
 	}
 	if resp.StatusCode != http.StatusUnauthorized {
-		return authOffer{}, fmt.Errorf("auth: роутер не выдал запрос пароля (HTTP %d) на %s — проверить пароль нельзя", resp.StatusCode, a.endpoint)
+		return authOffer{}, &noChallengeError{resp.StatusCode, a.endpoint}
 	}
 	var o authOffer
 	if resp.ndw4Offered {
@@ -149,7 +180,7 @@ func (a *authClient) offer(ctx context.Context) (authOffer, error) {
 	}
 	o.realm, o.challenge = resp.header.Get("X-NDM-Realm"), resp.header.Get("X-NDM-Challenge")
 	if o.ndw4 == "" && (o.realm == "" || o.challenge == "") {
-		return authOffer{}, fmt.Errorf("auth: роутер не выдал запрос пароля (HTTP %d) на %s — проверить пароль нельзя", resp.StatusCode, a.endpoint)
+		return authOffer{}, &noChallengeError{resp.StatusCode, a.endpoint}
 	}
 	return o, nil
 }

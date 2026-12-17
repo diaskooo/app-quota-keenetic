@@ -18,6 +18,8 @@ const (
 	ReasonWindow  Reason = "window"  // outside allowed time windows
 	ReasonManual  Reason = "manual"  // "block now" from the UI
 	ReasonAlways  Reason = "always"  // rule without limits and windows: blocked (or slowed down) all the time
+	// ReasonSchedule: a scheduled rule during its active windows.
+	ReasonSchedule Reason = "schedule"
 )
 
 // Overrides are the parent's manual actions for one day (persisted by store).
@@ -69,7 +71,7 @@ func TrafficLimitFor(r store.Rule, day time.Weekday) (int64, bool) {
 
 // Evaluate decides whether the rule's targets must be blocked at local time now.
 // Precedence: service paused / rule disabled > unblock today > allow for N minutes > block now > time quota >
-// traffic quota > always (rule without limits and windows) > window.
+// traffic quota > always (rule without limits and windows) or schedule (active windows) > window.
 func Evaluate(r store.Rule, u Usage, ov Overrides, now time.Time, paused bool) Decision {
 	d := Decision{Used: u.Minutes, UsedBytes: u.Bytes, InWindow: InWindows(r.Windows, now)}
 	if limit, ok := LimitFor(r, now.Weekday()); ok {
@@ -96,10 +98,50 @@ func Evaluate(r store.Rule, u Usage, ov Overrides, now time.Time, paused bool) D
 		d.Blocked, d.Reason = true, ReasonTraffic
 	case r.Always():
 		d.Blocked, d.Reason = true, ReasonAlways
+	case r.Scheduled():
+		if InWindows(r.ActiveWindows, now) {
+			d.Blocked, d.Reason = true, ReasonSchedule
+		}
 	case !d.InWindow:
 		d.Blocked, d.Reason = true, ReasonWindow
 	}
 	return d
+}
+
+// Unblock returns the overrides after "allow until the end": of the day, or, for a scheduled rule, of the active
+// window running now, which may end after midnight. Outside its windows a scheduled rule can be in force only by
+// "block now", so cancelling that is enough: the next window starts as usual.
+func Unblock(r store.Rule, ov Overrides, now time.Time) Overrides {
+	ov.BlockNow, ov.UnblockToday, ov.AllowUntil = false, false, 0
+	if r.Scheduled() {
+		if !InWindows(r.ActiveWindows, now) {
+			return ov
+		}
+		if end := NextChange(r.ActiveWindows, now); !end.IsZero() {
+			ov.AllowUntil = end.Unix()
+			return ov
+		}
+	}
+	ov.UnblockToday = true
+	return ov
+}
+
+// NextChange returns the next moment after now when InWindows changes (adjoining and overlapping windows are one);
+// zero if it never does.
+func NextChange(ws []store.Window, now time.Time) time.Time {
+	in := InWindows(ws, now)
+	var next time.Time
+	for _, w := range ws {
+		for day := -1; day <= 8; day++ { // a window of yesterday may end today; a weekly edge is at most a week away
+			for _, m := range []int{hhmm(w.From), hhmm(w.To)} {
+				t := time.Date(now.Year(), now.Month(), now.Day()+day, 0, m, 0, 0, now.Location())
+				if t.After(now) && (next.IsZero() || t.Before(next)) && InWindows(ws, t) != in {
+					next = t
+				}
+			}
+		}
+	}
+	return next
 }
 
 var dayIndex = map[string]time.Weekday{
