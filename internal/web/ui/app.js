@@ -222,7 +222,19 @@ async function action(path, body, okMsg) {
     const r = await api('POST', path, body);
     if (r && r.warning) { S.status = r.status; toast(tsrv(r.warning), true); } else { S.status = r; toast(okMsg); }
     renderHealth(); render();
-  } catch (e) { toast(e.message, true); } finally { S.busy = false; }
+  } catch (e) {
+    toast(e.message, true);
+    if (e.status !== 401) refreshStatus().catch(() => {}); // the page may have shown an outdated state
+  } finally { S.busy = false; }
+}
+
+// refreshStatus reloads the status and redraws the page, unless a field of «Настройки» is being filled in.
+async function refreshStatus() {
+  await loadStatus();
+  const view = document.getElementById('view'), el = document.activeElement;
+  const typing = S.tab === 'settings' && (MODAL || (view.contains(el) && el.matches('input, select, textarea'))
+    || [...view.querySelectorAll('input[type=password]')].some(x => x.value));
+  if (!typing) render();
 }
 
 // ---------- layout ----------
@@ -251,6 +263,7 @@ function setTab(tab) {
     api('GET', '/api/system').then(x => { S.system = x; if (S.tab === 'about') render(); }).catch(() => {});
   }
   if (tab === 'settings') {
+    if (S.started) refreshStatus().catch(() => {});
     api('GET', '/api/diag').then(d => { S.diag = d; if (S.tab === 'settings') render(); }).catch(() => {});
     api('GET', '/api/lan-addrs').then(a => { S.lanAddrs = a; if (S.tab === 'settings') render(); }).catch(() => {});
     api('GET', '/api/system').then(x => { S.system = x; if (S.tab === 'settings') render(); }).catch(() => {});
@@ -1984,8 +1997,8 @@ async function start() {
   setInterval(() => {
     if (document.hidden || signedOut()) return;
     if (S.tab === 'journal') { loadJournal(); return; }
-    if (S.tab !== 'today') return;
-    loadStatus().then(render).catch(e => { if (e.status !== 401) toast(e.message, true); });
+    if (S.tab !== 'today' && S.tab !== 'settings') return;
+    refreshStatus().catch(e => { if (e.status !== 401) toast(e.message, true); });
   }, 30000);
   // traffic: the 3-minute view moves every few seconds, the others once a minute
   setInterval(() => {
@@ -1997,8 +2010,8 @@ async function start() {
     if (document.hidden || signedOut()) return;
     if (S.tab === 'traffic') { loadTraffic(); return; }
     if (S.tab === 'journal') { loadJournal(); return; }
-    if (S.tab !== 'today') return;
-    loadStatus().then(render).catch(e => { if (e.status !== 401) toast(e.message, true); });
+    if (S.tab !== 'today' && S.tab !== 'settings') return;
+    refreshStatus().catch(e => { if (e.status !== 401) toast(e.message, true); });
   });
 }
 start();
