@@ -94,6 +94,10 @@
   3. `signature` должна равняться `HMAC(sk, msg)` — иначе пароль неверен (для неизвестного пользователя ответ такой же,
      подпись-приманка); `POST {login, nonce: N2, "signature-proof": b64(ck ⊕ HMAC(stored, msg + ";signature4=" + signature))}` → 200.
   Argon2id на роутере — 3–11 мс.
+- ❗ **`127.0.0.1/auth` отвечает 403 без запроса пароля, если удалённый доступ закрыт** (2026-12-17, KN-2310, 5.2.0; на форуме —
+  5.2.2, aarch64). `ip http security-level public` → 401 и на `127.0.0.1`, и на адресе `br0`; `private` и `public ssl` →
+  `127.0.0.1` — 403, `br0` — 401. Решает адрес назначения: исходящий адрес и `Host` не влияют. Настройка применяется
+  через 5–10 с после команды. appquota при 403 идёт на адрес `br0` с исходящего `127.0.0.1` (из-за lockout-policy, ниже).
 - Неудачные входы с `127.0.0.1` lockout-policy роутера не блокирует (`Netfilter::Lockout::Manager: "Http": system failed …
   invalid address '127.0.0.1'`) — от перебора защищает собственный лимит appquota (5 ошибок → 5 мин).
 - ❗ В журнале при опросе RCI: `Core::Scgi::Auth::Handler: obsolete unauthenticated loopback RCI access will be removed soon,

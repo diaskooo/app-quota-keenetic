@@ -135,6 +135,9 @@ func serve(mode string, args []string, stderr io.Writer) int {
 	}
 	rt := router.NewRCI(*rci)
 	rt.AuthEndpoint = *authURL
+	if *authURL == router.DefaultAuthEndpoint { // an endpoint set by the owner is the only one used
+		rt.AuthFallback = func() string { return homeAuthEndpoint(localAddrs) }
+	}
 	rt.Tokens = &router.Tokens{
 		Path: filepath.Join(filepath.Dir(*cfgPath), tokenFile),
 		CLI:  router.NdmcCLI(router.DefaultNdmc),
@@ -235,6 +238,21 @@ func serve(mode string, args []string, stderr io.Writer) int {
 	}
 	logger.Printf("остановлен")
 	return 0
+}
+
+// homeAuthEndpoint is the login endpoint of the router's web interface on its home-network address (bridge br0),
+// "" when there is no such address.
+func homeAuthEndpoint(addrs func() ([]service.LANAddr, error)) string {
+	list, err := addrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range list {
+		if a.Interface == "br0" {
+			return "http://" + a.IP + "/auth"
+		}
+	}
+	return ""
 }
 
 // localAddrs lists the router's private IPv4 addresses (home and guest segments are bridges: br0, br1, ...),

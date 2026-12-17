@@ -19,6 +19,9 @@ const DefaultEndpoint = "http://127.0.0.1:79/rci/"
 type RCI struct {
 	Endpoint     string
 	AuthEndpoint string // login endpoint of the router's web interface; empty = DefaultAuthEndpoint
+	// AuthFallback returns the login endpoint to use when AuthEndpoint answers 403: the web interface on the
+	// router's home-network address. Called at each such login, so a changed address is followed; "" = none.
+	AuthFallback func() string
 	Client       *http.Client
 	Tokens       *Tokens // RCI access token; nil = requests without a token
 }
