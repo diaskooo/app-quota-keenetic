@@ -46,7 +46,7 @@ var hostNames = map[string]string{tablet: "Планшет", phone: "Телефо
 // texts are the made-up names and messages of the demo in English; the Russian text is the key, as in the UI.
 var texts = map[string]map[string]string{"en": {
 	"Планшет": "Tablet", "Телефон": "Phone", "Ноутбук": "Laptop", "Телевизор": "TV",
-	"Дети": "Kids", "Гостиная": "Living room", "Игры": "Games", "Загрузки": "Downloads", "Торренты": "Torrents", "Соцсети": "Social", "Весь интернет": "All internet",
+	"Дети": "Kids", "Гостиная": "Living room", "Игры": "Games", "Загрузки": "Downloads", "Торренты": "Torrents", "Соцсети": "Social", "Весь интернет": "All internet", "Ночь": "Night",
 	"Игры: лимит исчерпан, доступ закрыт.": "Games: limit used up, access closed.",
 	"TikTok: добавлено 15 мин.":            "TikTok: 15 min added.",
 	"Настройки изменены.":                  "Settings changed.",
@@ -164,6 +164,11 @@ func newDemo(lang string) *demo {
 				Targets: []store.Target{{Kind: router.KindHost}},
 				LimitMB: &store.Limits{Weekday: 3072, Weekend: 5120},
 				Action:  store.ActionThrottle, Throttle: &store.Throttle{Down: 128}},
+			// in force by its hours
+			{ID: "night", Name: d.t("Ночь"), Enabled: true, Group: "kids",
+				Targets:       []store.Target{{Kind: router.KindHost}},
+				ActiveWindows: []store.Window{{Days: []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}, From: "23:00", To: "07:00"}},
+				Action:        store.ActionThrottle, Throttle: &store.Throttle{Down: 1024}},
 			{ID: "tv", Name: "Netflix", Enabled: false, Group: "living",
 				Targets:  []store.Target{{Kind: router.KindApplication, ID: 89, Short: "netflix"}},
 				LimitMin: &store.Limits{Weekday: 90, Weekend: 180}},
@@ -239,6 +244,7 @@ func (d *demo) refresh(now time.Time) {
 			LimitBytes: dec.LimitBytes, UsedBytes: dec.UsedBytes, RemainingBytes: dec.RemainingBytes,
 			Blocked: dec.Blocked, Reason: dec.Reason, InWindow: dec.InWindow, Overrides: ov, Hosts: hosts, Action: store.ActionBlock,
 			Always: r.Always(), AllowedUntil: dec.AllowedUntil}
+		rs.SetSchedule(r, noon)
 		if r.Throttles() {
 			rs.Action, rs.Throttle = store.ActionThrottle, r.Throttle
 		}
@@ -281,7 +287,15 @@ func (d *demo) BlockNow(rule string) error {
 	return d.override(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday, o.AllowUntil = true, false, 0 })
 }
 func (d *demo) UnblockToday(rule string) error {
-	return d.override(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday, o.AllowUntil = false, true, 0 })
+	now := time.Now()
+	noon := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
+	return d.override(rule, func(o *store.Overrides) {
+		for _, r := range d.cfg.Rules {
+			if r.ID == rule {
+				*o = policy.Unblock(r, *o, noon)
+			}
+		}
+	})
 }
 
 // AllowFor counts from noon: the demo evaluates its rules at noon (see refresh).
@@ -552,6 +566,7 @@ func (d *demo) Journal() service.Journal {
 		ruleEntry(at(day, "00:00"), "social", store.JournalOff, "", "limit", store.CauseDay, at(prev, "17:20"))
 		ruleEntry(at(day, "00:00"), "tiktok", store.JournalOff, "", "limit", store.CauseDay, at(prev, "19:40"))
 		ruleEntry(at(day, "07:00"), "youtube", store.JournalOff, "", "window", store.CauseWindow, at(prev, "22:00"))
+		ruleEntry(at(day, "07:00"), "night", store.JournalOff, "", "schedule", store.CauseSchedule, at(prev, "23:00"))
 		all = append(all, store.JournalEntry{At: at(day, "09:00"), Kind: store.JournalQoS, Event: store.JournalOn, Category: "streaming", Priority: 7})
 		ruleEntry(at(day, "15:00"), "games", store.JournalOff, "", "window", store.CauseWindow, at(prev, "21:00"))
 		gamesOn := at(day, "16:00") + int64(wave(3, i)*3000)
@@ -566,6 +581,7 @@ func (d *demo) Journal() service.Journal {
 		}
 		ruleEntry(at(day, "21:00"), "games", store.JournalChange, "window", "limit", "", 0)
 		ruleEntry(at(day, "22:00"), "youtube", store.JournalOn, "window", "", "", 0)
+		ruleEntry(at(day, "23:00"), "night", store.JournalOn, "schedule", "", "", 0)
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].At < all[j].At })
 	cutoff := now.Unix() - store.JournalDays*24*3600

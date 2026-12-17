@@ -19,6 +19,7 @@ KeeneticOS can block applications on a schedule, but has no "N minutes a day" li
 - **Time limit** for an application or a category (video, games, social networks) — separately for weekdays and weekends.
 - **Daily traffic limit** — for example, "2 GB for game downloads".
 - **Allowed hours** — for example, games only from 15:00 to 21:00.
+- **Restriction by hours** — for example, from 23:00 to 07:00 the internet of the group's devices is no faster than 1 Mbit/s.
 - **Block or slow down.** When the limit is used up, the application is blocked. Instead of blocking, you can slow down
   the device's internet — including by a limit on the device's total traffic.
 - **Scheduled priorities** — during working hours video gets a low IntelliQoS priority across the whole network.

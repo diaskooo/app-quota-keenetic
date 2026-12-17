@@ -206,3 +206,92 @@ func TestOverridesForOtherDayAreIgnored(t *testing.T) {
 		t.Errorf("same-day overrides lost: %+v", got)
 	}
 }
+
+func nightRule(days ...string) store.Rule {
+	return store.Rule{ID: "night", Name: "Ночь", Enabled: true, Group: "kids",
+		ActiveWindows: []store.Window{{Days: days, From: "23:00", To: "07:00"}}}
+}
+
+func TestEvaluateScheduled(t *testing.T) {
+	school := nightRule("sun", "mon", "tue", "wed", "thu") // nights before school days
+	off := nightRule(allDays...)
+	off.Enabled = false
+	tests := []struct {
+		name   string
+		r      store.Rule
+		ov     Overrides
+		now    time.Time
+		paused bool
+		want   Reason
+	}{
+		{"day", school, Overrides{}, at(1, 12, 0), false, ReasonNone},
+		{"before the start", school, Overrides{}, at(1, 22, 59), false, ReasonNone},
+		{"start", school, Overrides{}, at(1, 23, 0), false, ReasonSchedule},
+		{"after midnight", school, Overrides{}, at(2, 3, 0), false, ReasonSchedule},
+		{"end", school, Overrides{}, at(2, 7, 0), false, ReasonNone},
+		{"friday night is free", school, Overrides{}, at(4, 23, 30), false, ReasonNone},
+		{"saturday before dawn is free", school, Overrides{}, at(5, 3, 0), false, ReasonNone},
+		{"sunday night", school, Overrides{}, at(6, 23, 30), false, ReasonSchedule},
+		{"use does not matter by day", school, Overrides{BonusMin: 5}, at(1, 12, 0), false, ReasonNone},
+		{"block now by day", school, Overrides{BlockNow: true}, at(1, 12, 0), false, ReasonManual},
+		{"allowed for a while", school, Overrides{AllowUntil: at(2, 1, 0).Unix()}, at(2, 0, 30), false, ReasonNone},
+		{"paused", school, Overrides{}, at(1, 23, 30), true, ReasonNone},
+		{"disabled", off, Overrides{}, at(1, 23, 30), false, ReasonNone},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Evaluate(tt.r, Usage{Minutes: 1000}, tt.ov, tt.now, tt.paused)
+			if d.Reason != tt.want || d.Blocked != (tt.want != ReasonNone) {
+				t.Errorf("blocked=%v reason=%q, want %q", d.Blocked, d.Reason, tt.want)
+			}
+		})
+	}
+}
+
+func TestNextChange(t *testing.T) {
+	night := nightRule(allDays...).ActiveWindows
+	tests := []struct {
+		name string
+		ws   []store.Window
+		now  time.Time
+		want time.Time
+	}{
+		{"no windows", nil, at(1, 12, 0), time.Time{}},
+		{"start tonight", night, at(1, 12, 0), at(1, 23, 0)},
+		{"end tomorrow", night, at(1, 23, 0), at(2, 7, 0)},
+		{"end today", night, at(2, 3, 0), at(2, 7, 0)},
+		{"next listed day", nightRule("sun").ActiveWindows, at(1, 12, 0), at(6, 23, 0)},
+		{"a week away", []store.Window{{Days: []string{"tue"}, From: "10:00", To: "11:00"}}, at(1, 11, 0), at(8, 10, 0)},
+		{"adjoining windows are one", []store.Window{{Days: allDays, From: "20:00", To: "24:00"}, {Days: allDays, From: "00:00", To: "06:00"}}, at(1, 21, 0), at(2, 6, 0)},
+		{"always inside", []store.Window{{Days: allDays, From: "00:00", To: "24:00"}}, at(1, 12, 0), time.Time{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NextChange(tt.ws, tt.now); !got.Equal(tt.want) {
+				t.Errorf("NextChange = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUnblock(t *testing.T) {
+	roundTheClock := store.Rule{ActiveWindows: []store.Window{{Days: allDays, From: "00:00", To: "24:00"}}}
+	tests := []struct {
+		name string
+		r    store.Rule
+		now  time.Time
+		want Overrides
+	}{
+		{"quota rule: end of the day", rule(), at(1, 23, 30), Overrides{BonusMin: 5, UnblockToday: true}},
+		{"scheduled: end of the night, past midnight", nightRule(allDays...), at(1, 23, 30), Overrides{BonusMin: 5, AllowUntil: at(2, 7, 0).Unix()}},
+		{"scheduled, by day: only the manual block goes", nightRule(allDays...), at(1, 12, 0), Overrides{BonusMin: 5}},
+		{"scheduled round the clock: end of the day", roundTheClock, at(1, 12, 0), Overrides{BonusMin: 5, UnblockToday: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Unblock(tt.r, Overrides{BonusMin: 5, BlockNow: true}, tt.now); got != tt.want {
+				t.Errorf("Unblock = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}

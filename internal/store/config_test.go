@@ -378,3 +378,34 @@ func TestEnsureConfig(t *testing.T) {
 		t.Errorf("existing config overwritten: mode %q", c.Mode)
 	}
 }
+
+func TestValidateActiveWindows(t *testing.T) {
+	night := []Window{{Days: []string{"mon"}, From: "23:00", To: "07:00"}}
+	tests := []struct {
+		name string
+		edit func(*Rule)
+		want string // "" = valid
+	}{
+		{"alone", func(r *Rule) { r.LimitMin, r.LimitMB, r.Windows = nil, nil, nil }, ""},
+		{"with a limit", func(r *Rule) { r.LimitMin, r.Windows = &Limits{Weekday: 10}, nil }, "active_windows нельзя сочетать"},
+		{"with allowed hours", func(r *Rule) { r.LimitMin, r.LimitMB, r.Windows = nil, nil, night }, "active_windows нельзя сочетать"},
+		{"bad time", func(r *Rule) {
+			r.LimitMin, r.LimitMB, r.Windows = nil, nil, nil
+			r.ActiveWindows = []Window{{Days: []string{"mon"}, From: "25:00", To: "07:00"}}
+		}, "active_windows[0]: from должно быть HH:MM"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := ParseConfig([]byte(validConfig))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Rules[0].ActiveWindows = night
+			tt.edit(&c.Rules[0])
+			err = c.Validate()
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}

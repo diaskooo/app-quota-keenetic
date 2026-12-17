@@ -136,6 +136,11 @@ func (s *Service) ruleOffCauseLocked(r store.Rule, prev store.Firing, now time.T
 	switch policy.Reason(prev.Reason) {
 	case policy.ReasonWindow:
 		return store.CauseWindow
+	case policy.ReasonSchedule:
+		if r.Scheduled() {
+			return store.CauseSchedule
+		}
+		return store.CauseChanged
 	case policy.ReasonLimit, policy.ReasonTraffic:
 		if newDay {
 			return store.CauseDay

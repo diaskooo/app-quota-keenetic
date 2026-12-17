@@ -85,8 +85,20 @@
     });
   }
 
+  // nextChange: the next moment (unix seconds) inWindows changes, 0 if it never does
+  function nextChange(ws, now) {
+    const was = inWindows(ws, now);
+    let next = 0;
+    for (const w of ws) for (let day = -1; day <= 8; day++) for (const m of [hhmm(w.from), hhmm(w.to)]) {
+      const t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, 0, m);
+      if (t > now && (!next || t < next) && inWindows(ws, t) !== was) next = t;
+    }
+    return next ? next.getTime() / 1000 : 0;
+  }
+
+  const isScheduled = r => (r.active_windows || []).length > 0;
   // isAlways: a rule without limits and windows is in force all the time
-  const isAlways = r => !r.limit_min && !r.limit_mb && !(r.windows || []).length;
+  const isAlways = r => !isScheduled(r) && !r.limit_min && !r.limit_mb && !(r.windows || []).length;
 
   function evaluate(r, u, ov, now, paused) {
     const weekend = now.getDay() === 0 || now.getDay() === 6;
@@ -115,6 +127,7 @@
     if (d.has_time_limit && u.m >= d.limit_min) return block('limit');
     if (d.has_traffic_limit && u.b >= d.limit_bytes) return block('traffic');
     if (isAlways(r)) return block('always');
+    if (isScheduled(r)) return inWindows(r.active_windows, now) ? block('schedule') : d;
     if (!d.in_window) return block('window');
     return d;
   }
@@ -143,6 +156,7 @@
         { overrides: ov, hosts, action: r.action === 'throttle' ? 'throttle' : 'block' });
       if (!out.reason) delete out.reason;
       if (isAlways(r)) out.always = true;
+      if (isScheduled(r)) Object.assign(out, { scheduled: true, in_schedule: inWindows(r.active_windows, noon), schedule_change: nextChange(r.active_windows, noon) });
       if (r.action === 'throttle') out.throttle_kbps = r.throttle_kbps;
       return out;
     }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -212,7 +226,11 @@
       if (act === 'bonus') {
         if (b.mb) ov.bonus_mb = Math.max(0, (ov.bonus_mb || 0) + b.mb); else ov.bonus_min += b.minutes || 0;
       } else if (act === 'block') Object.assign(ov, { block_now: true, unblock_today: false, allow_until: 0 });
-      else if (act === 'unblock') Object.assign(ov, { block_now: false, unblock_today: true, allow_until: 0 });
+      else if (act === 'unblock') { // a scheduled rule: until its current interval ends
+        const r = st.cfg.rules.find(x => x.id === id), noon = new Date(); noon.setHours(12, 0, 0, 0);
+        const inside = isScheduled(r) && inWindows(r.active_windows, noon), end = inside ? nextChange(r.active_windows, noon) : 0;
+        Object.assign(ov, { block_now: false, unblock_today: !isScheduled(r) || (inside && !end), allow_until: end });
+      }
       else if (act === 'allow') {
         // counted from noon: the demo evaluates its rules at noon (see recompute)
         if (!(b.minutes >= 1 && b.minutes <= 1440)) return fail(400, L('ожидается {"minutes": n}, n от 1 до 1440', 'expected {"minutes": n}, n from 1 to 1440'));

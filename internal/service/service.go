@@ -179,13 +179,13 @@ func (s *Service) runCycle(ctx context.Context) time.Duration {
 	synced := s.status.ClockSynced
 	fast := s.fastPoll
 	now := s.now()
-	allowEnd := s.nextAllowEndLocked(now)
+	edge := s.nextEdgeLocked(now)
 	s.mu.Unlock()
 	if fast && FastPoll < interval {
 		interval = FastPoll
 	}
-	if !allowEnd.IsZero() && allowEnd.Sub(now)+time.Second < interval {
-		interval = allowEnd.Sub(now) + time.Second // the second after the allowance ends
+	if !edge.IsZero() && edge.Sub(now)+time.Second < interval {
+		interval = edge.Sub(now) + time.Second // the second after it
 	}
 	if (err != nil || !synced) && s.retry < interval {
 		return s.retry
@@ -384,7 +384,7 @@ type planItem struct {
 	idx    []int
 }
 
-// buildQueriesLocked queries, per enabled rule with a limit or windows and host, only the targets that the router has seen on the
+// buildQueriesLocked queries, per enabled rule that counts use (store.Rule.Counts) and host, only the targets that the router has seen on the
 // host within the history window of the chosen detail (queries for unseen targets only produce router log errors).
 // All traffic of a host (KindHost) is always queried: the router does not log "no data" for it.
 func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Query, []planItem) {
@@ -392,8 +392,8 @@ func (s *Service) buildQueriesLocked(now time.Time, rs router.State) ([]router.Q
 	var plan []planItem
 	groupOf := s.groupOf()
 	for _, rule := range s.cfg.Rules {
-		if !rule.Enabled || rule.Always() {
-			continue // a rule without limits and windows has nothing to count
+		if !rule.Enabled || !rule.Counts() {
+			continue // in force all the time or by its schedule: nothing to count
 		}
 		g, ok := s.cfg.GroupByID(rule.Group)
 		if !ok {
@@ -988,20 +988,19 @@ func firstExecError(res []router.ExecResult) error {
 var ErrUnknownRule = errors.New("правило не найдено")
 
 func (s *Service) withOverrides(rule string, f func(*store.Overrides)) error {
+	return s.withRule(rule, func(_ store.Rule, o *store.Overrides) { f(o) })
+}
+
+func (s *Service) withRule(rule string, f func(store.Rule, *store.Overrides)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	found := false
-	for _, r := range s.cfg.Rules {
-		if r.ID == rule {
-			found = true
-		}
-	}
-	if !found {
+	i := slices.IndexFunc(s.cfg.Rules, func(r store.Rule) bool { return r.ID == rule })
+	if i < 0 {
 		return ErrUnknownRule
 	}
 	date, _, _ := usage.Day(s.now(), s.zone)
 	ov := s.st.Overrides[rule].For(date)
-	f(&ov)
+	f(s.cfg.Rules[i], &ov)
 	s.st.Overrides[rule] = ov
 	s.dirty = true
 	return nil
@@ -1022,9 +1021,11 @@ func (s *Service) BlockNow(rule string) error {
 	return s.withOverrides(rule, func(o *store.Overrides) { o.BlockNow, o.UnblockToday, o.AllowUntil = true, false, 0 })
 }
 
-// UnblockToday lifts limit and windows of a rule until the end of the day (cancels "block now").
+// UnblockToday lifts limit and windows of a rule until the end of the day, a scheduled rule — until the end of
+// its current window (cancels "block now"); see policy.Unblock.
 func (s *Service) UnblockToday(rule string) error {
-	return s.withOverrides(rule, func(o *store.Overrides) { o.UnblockToday, o.BlockNow, o.AllowUntil = true, false, 0 })
+	now := s.now()
+	return s.withRule(rule, func(r store.Rule, o *store.Overrides) { *o = policy.Unblock(r, *o, now.In(s.zone)) })
 }
 
 // AllowFor lifts a rule for the given minutes from now, or extends a running allowance. When it ends the rule
@@ -1036,19 +1037,33 @@ func (s *Service) AllowFor(rule string, minutes int) error {
 	})
 }
 
-// nextAllowEndLocked is the nearest end of a running "allow for N minutes" after now (zero time if none):
-// the cycle that puts the rule back runs then rather than at the next regular poll.
-func (s *Service) nextAllowEndLocked(now time.Time) time.Time {
-	var next int64
-	for _, r := range s.cfg.Rules {
-		if u := s.st.Overrides[r.ID].AllowUntil; u > now.Unix() && (next == 0 || u < next) {
-			next = u
+// nextEdgeLocked is the nearest moment after now when time alone changes what is in force (zero time if none): the
+// end of a running "allow for N minutes", the start or end of a window of a rule or of an IntelliQoS entry. The
+// cycle that applies it runs then rather than at the next regular poll.
+func (s *Service) nextEdgeLocked(now time.Time) time.Time {
+	var next time.Time
+	add := func(t time.Time) {
+		if t.After(now) && (next.IsZero() || t.Before(next)) {
+			next = t
 		}
 	}
-	if next == 0 {
-		return time.Time{}
+	local := now.In(s.zone)
+	for _, r := range s.cfg.Rules {
+		if !r.Enabled {
+			continue
+		}
+		if u := s.st.Overrides[r.ID].AllowUntil; u > 0 {
+			add(time.Unix(u, 0))
+		}
+		add(policy.NextChange(r.Windows, local))
+		add(policy.NextChange(r.ActiveWindows, local))
 	}
-	return time.Unix(next, 0)
+	for _, q := range s.cfg.QoS {
+		if q.Enabled {
+			add(policy.NextChange(q.Windows, local))
+		}
+	}
+	return next
 }
 
 // ResetOverrides clears today's manual actions of a rule.
@@ -1173,6 +1188,22 @@ type RuleStatus struct {
 	Always bool `json:"always,omitempty"`
 	// AllowedUntil is the end of "allow for N minutes" (unix seconds) while it lifts the rule.
 	AllowedUntil int64 `json:"allowed_until,omitempty"`
+	// Scheduled: the rule is in force during its active windows (store.Rule.Scheduled). InSchedule tells whether
+	// one is running now, ScheduleChange (unix seconds) when it ends or the next one starts (0 = never).
+	Scheduled      bool  `json:"scheduled,omitempty"`
+	InSchedule     bool  `json:"in_schedule,omitempty"`
+	ScheduleChange int64 `json:"schedule_change,omitempty"`
+}
+
+// SetSchedule fills the schedule fields for local time now.
+func (rs *RuleStatus) SetSchedule(r store.Rule, now time.Time) {
+	if !r.Scheduled() {
+		return
+	}
+	rs.Scheduled, rs.InSchedule = true, policy.InWindows(r.ActiveWindows, now)
+	if t := policy.NextChange(r.ActiveWindows, now); !t.IsZero() {
+		rs.ScheduleChange = t.Unix()
+	}
 }
 
 // QoSStatus is an IntelliQoS schedule entry now: Active while in its windows (and not paused).
@@ -1220,6 +1251,7 @@ func (s *Service) updateStatusLocked(now time.Time) {
 			Blocked: d.Blocked, Reason: d.Reason, InWindow: d.InWindow,
 			Overrides: s.st.Overrides[r.ID].For(date), Action: store.ActionBlock,
 			Always: r.Always(), AllowedUntil: d.AllowedUntil}
+		rs.SetSchedule(r, now.In(s.zone))
 		if r.Throttles() {
 			rs.Action, rs.Throttle = store.ActionThrottle, r.Throttle
 		}

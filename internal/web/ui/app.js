@@ -7,7 +7,7 @@ const S = {
   login: '', started: false,
 };
 const DAYS = [['mon', 'Пн'], ['tue', 'Вт'], ['wed', 'Ср'], ['thu', 'Чт'], ['fri', 'Пт'], ['sat', 'Сб'], ['sun', 'Вс']];
-const REASON = { limit: 'Время исчерпано', traffic: 'Трафик исчерпан', window: 'Вне разрешённого времени', manual: 'Заблокировано вручную', always: 'Постоянно' };
+const REASON = { limit: 'Время исчерпано', traffic: 'Трафик исчерпан', window: 'Вне разрешённого времени', manual: 'Заблокировано вручную', always: 'Постоянно', schedule: 'По часам' };
 const MIB = 1048576;
 // device speed presets of a throttle rule, kbit/s (the router accepts 64…100000)
 const RATES = [128, 256, 512, 1024, 2048, 3072, 5120, 10240, 20480, 51200];
@@ -170,6 +170,11 @@ function fmtTime(iso) {
 }
 // fmtClock: unix seconds as "15:30"
 function fmtClock(sec) { return new Date(sec * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }); }
+// fmtWhen: "07:00", or "пн 23:00" when it is more than a day away.
+function fmtWhen(sec) {
+  const clock = fmtClock(sec);
+  return sec * 1000 - Date.now() < 864e5 ? clock : new Date(sec * 1000).toLocaleDateString(locale(), { weekday: 'short' }) + ' ' + clock;
+}
 function fmtDate(date) {
   const d = new Date(date + 'T12:00:00');
   return d.toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short' });
@@ -318,6 +323,7 @@ function ruleCard(r) {
   let chip;
   if (!r.enabled) chip = h('span', { class: 'chip status off' }, tx('Выключено'));
   else if (r.blocked && r.action === 'throttle') chip = h('span', { class: 'chip status warn', title: tx(REASON[r.reason] || '') }, tx('Замедлено'));
+  else if (r.blocked && r.reason === 'schedule' && r.schedule_change) chip = h('span', { class: 'chip status bad' }, tx('Заблокировано до {0}', fmtWhen(r.schedule_change)));
   else if (r.blocked && r.reason === 'always') chip = h('span', { class: 'chip status bad' }, tx('Заблокировано постоянно'));
   else if (r.blocked) chip = h('span', { class: 'chip status bad' }, tx(REASON[r.reason] || 'Заблокировано'));
   else if (ov.unblock_today) chip = h('span', { class: 'chip status warn' }, tx('Без ограничений до конца дня'));
@@ -329,7 +335,8 @@ function ruleCard(r) {
   if (r.has_time_limit) meters.push(meter(r.used_min, r.limit_min, fmtMin, r.remaining_min > 0 ? tx('осталось {0}', fmtMin(r.remaining_min)) : tx('время исчерпано')));
   if (r.has_traffic_limit) meters.push(meter(r.used_bytes, r.limit_bytes, fmtBytes, r.remaining_bytes > 0 ? tx('осталось {0}', fmtBytes(r.remaining_bytes)) : tx('трафик исчерпан')));
   const unlimited = [];
-  if (r.always) { /* nothing is counted for a rule in force all the time */ } else if (!r.has_time_limit) unlimited.push(tx('время ') + fmtMin(r.used_min));
+  const uncounted = r.always || r.scheduled; // in force all the time or by its schedule: nothing is counted
+  if (uncounted) { /* no use to show */ } else if (!r.has_time_limit) unlimited.push(tx('время ') + fmtMin(r.used_min));
   if (!r.has_traffic_limit && r.used_bytes > 0) unlimited.push(tx('трафик ') + fmtBytes(r.used_bytes));
 
   const extras = [];
@@ -339,6 +346,11 @@ function ruleCard(r) {
   const throttle = r.action === 'throttle';
   if (throttle && r.blocked) extras.push(h('span', { class: 'chip' }, tx('скорость {0}', throttleText(r.throttle_kbps)) + (r.reason === 'always' ? tx(' постоянно') : '')));
 
+  if (r.scheduled && r.enabled && r.schedule_change) {
+    if (!r.in_schedule) extras.push(h('span', { class: 'chip' }, (throttle ? tx('замедление начнётся: {0}', fmtWhen(r.schedule_change)) : tx('блокировка начнётся: {0}', fmtWhen(r.schedule_change)))));
+    else if (throttle && r.reason === 'schedule') extras.push(h('span', { class: 'chip' }, tx('до {0}', fmtWhen(r.schedule_change))));
+  }
+
   const rule = r.id, base = `/api/rules/${encodeURIComponent(rule)}`;
   const bonus = m => action(base + '/bonus', { minutes: m }, tx('Добавлено {0}', fmtMin(m)));
   const bonusMB = mb => action(base + '/bonus', { mb }, tx('Добавлено {0}', fmtMB(mb)));
@@ -346,6 +358,10 @@ function ruleCard(r) {
   // a used-up limit is lifted by a bonus; a rule in force for another reason (always, outside the windows,
   // blocked by hand) — for a while, or longer while the allowance runs
   const allowFor = r.allowed_until || (r.blocked && r.reason !== 'limit' && r.reason !== 'traffic');
+  // a scheduled rule is lifted until its current interval ends, which may be after midnight
+  const end = r.in_schedule && r.schedule_change ? fmtWhen(r.schedule_change) : '';
+  const lift = h('button', { class: 'btn small primary', onclick: () => action(base + '/unblock', {}, end ? tx('Ограничение снято до {0}', end) : tx('Ограничение снято до конца дня')) },
+    end ? (throttle ? tx('Без замедления до {0}', end) : tx('Разрешить до {0}', end)) : throttle ? tx('Без замедления до конца дня') : tx('Разрешить до конца дня'));
   const acts = [
     r.has_time_limit ? [
       h('button', { class: 'btn small', onclick: () => bonus(15) }, tx('+15 мин')),
@@ -358,7 +374,7 @@ function ruleCard(r) {
       h('button', { class: 'btn small', onclick: () => allow(30) }, r.allowed_until ? tx('Ещё 30 мин') : throttle ? tx('Без замедления 30 мин') : tx('Разрешить на 30 мин')),
       h('button', { class: 'btn small', onclick: () => allow(60) }, r.allowed_until ? tx('Ещё 1 ч') : throttle ? tx('Без замедления 1 ч') : tx('Разрешить на 1 ч'))] : null,
     r.blocked
-      ? h('button', { class: 'btn small primary', onclick: () => action(base + '/unblock', {}, tx('Ограничение снято до конца дня')) }, throttle ? tx('Без замедления до конца дня') : tx('Разрешить до конца дня'))
+      ? (r.scheduled && !r.in_schedule ? null : lift) // between intervals only "block now" holds: it is cancelled below
       : h('button', { class: 'btn small', onclick: () => action(base + '/block', {}, throttle ? tx('Замедлено до конца дня') : tx('Заблокировано до конца дня')) }, throttle ? tx('Замедлить сейчас') : tx('Заблокировать сейчас')),
   ];
   if (ov.bonus_min || ov.bonus_mb || ov.block_now || ov.unblock_today || r.allowed_until) {
@@ -372,7 +388,7 @@ function ruleCard(r) {
     extras.length ? h('div', { class: 'row' }, extras) : null,
     (r.hosts || []).length ? h('ul', { class: 'hosts' },
       r.hosts.map(x => h('li', {}, h('span', { class: 'row' }, h('span', { class: 'dot' + ((S.hostByMac[x.mac] || {}).active ? ' on' : '') }), hostName(x.mac)),
-        r.always ? null : h('span', {}, fmtMin(x.minutes) + (x.bytes > 0 || r.has_traffic_limit ? ' · ' + fmtBytes(x.bytes || 0) : ''))))) : null,
+        uncounted ? null : h('span', {}, fmtMin(x.minutes) + (x.bytes > 0 || r.has_traffic_limit ? ' · ' + fmtBytes(x.bytes || 0) : ''))))) : null,
     r.enabled ? h('div', { class: 'actions' }, acts) : null);
 }
 
@@ -433,11 +449,14 @@ function windowsText(ws) {
 }
 
 // isAlways: a rule without limits and windows is in force all the time (blocked or slowed down).
-function isAlways(r) { return !r.limit_min && !r.limit_mb && !(r.windows || []).length; }
+function isAlways(r) { return !isScheduled(r) && !r.limit_min && !r.limit_mb && !(r.windows || []).length; }
+// isScheduled: a rule with active_windows is in force during them and at no other time.
+function isScheduled(r) { return (r.active_windows || []).length > 0; }
 
 // limitsText: "Лимит: будни 2 ч, выходные 3 ч · Трафик: будни 2 ГБ, выходные 5 ГБ".
 function limitsText(r) {
   if (isAlways(r) && r.action !== 'throttle') return tx('Заблокировано постоянно');
+  if (isScheduled(r)) return r.action === 'throttle' ? tx('Замедление по часам: {0}', throttleText(r.throttle_kbps)) : tx('Блокировка по часам');
   const parts = [];
   if (r.limit_min) parts.push(tx('Лимит: будни {0}, выходные {1}', fmtMin(r.limit_min.weekday), fmtMin(r.limit_min.weekend)));
   if (r.limit_mb) parts.push(tx('Трафик: будни {0}, выходные {1}', fmtMB(r.limit_mb.weekday), fmtMB(r.limit_mb.weekend)));
@@ -471,7 +490,7 @@ function viewRules() {
       h('span', { class: 'subline show-sm' }, groupName(r.group)),
       h('span', { class: 'subline' }, r.targets.map(targetLabel).join(', ') || tx('ничего не выбрано'))),
     h('td', { class: 'hide-sm' }, groupName(r.group), h('span', { class: 'subline' }, devCount(r.group))),
-    h('td', {}, limitsText(r), isAlways(r) ? null : h('span', { class: 'subline' }, tx('Время: ') + windowsText(r.windows))),
+    h('td', {}, limitsText(r), isAlways(r) ? null : h('span', { class: 'subline' }, tx('Время: ') + windowsText(isScheduled(r) ? r.active_windows : r.windows))),
     h('td', { class: 'acts' }, toggle(r)),
     h('td', { class: 'acts hide-sm' }, noRowClick(h('button', { class: 'btn icon small', 'aria-label': tx('Изменить правило «{0}»', r.name), onclick: () => editRule(r) }, ICON.pencil()))));
   return [
@@ -489,13 +508,19 @@ function viewRules() {
 
 function startRule() {
   if (!S.cfg.groups.length) { toast(tx('Сначала создайте группу устройств'), true); setTab('groups'); return; }
-  S.draft = { id: newId('r'), name: '', enabled: true, group: S.cfg.groups[0].id, targets: [], limit_min: { weekday: 120, weekend: 120 }, windows: [], _new: true, _always: false };
+  S.draft = { id: newId('r'), name: '', enabled: true, group: S.cfg.groups[0].id, targets: [], limit_min: { weekday: 120, weekend: 120 }, windows: [], _new: true, _mode: 'quota' };
   openRuleEditor();
 }
 
 function editRule(r) {
-  S.draft = Object.assign({ windows: [], targets: [] }, clone(r), { _new: false, _always: isAlways(r) });
+  S.draft = Object.assign({ windows: [], targets: [] }, clone(r), { _new: false, _mode: isScheduled(r) ? 'schedule' : isAlways(r) ? 'always' : 'quota' });
+  if (S.draft._mode === 'schedule') scheduleTargets(S.draft);
   openRuleEditor();
+}
+
+// scheduleTargets: a scheduled rule counts nothing, so slowing down takes no applications: it is for all traffic.
+function scheduleTargets(d) {
+  if (d.action === 'throttle' && !isAllTraffic(d)) { d._appTargets = d.targets; d.targets = [Object.assign({}, ALL_TRAFFIC)]; }
 }
 
 // the rule editor is the panel's edit dialog; the draft lives in S.draft while it is open
@@ -653,33 +678,40 @@ function ruleEditorBody() {
       if (!d.throttle_kbps) d.throttle_kbps = { down: 1024 };
     } else {
       d.targets = d._appTargets || [];
+      if (d._mode === 'schedule') d.action = 'block';
     }
     render();
   };
-  // when the rule is in force: by its limits and windows, or all the time (no limits, no windows); the limits
-  // and windows of the other mode are kept while the editor is open, in case the choice is switched back
-  const always = d._always;
-  const setAlways = on => {
-    if (on === always) return;
-    if (on) {
-      d._quota = { limit_min: d.limit_min, limit_mb: d.limit_mb, windows: d.windows };
-      d.limit_min = d.limit_mb = null;
-      d.windows = [];
-    } else {
-      Object.assign(d, d._quota || { limit_min: { weekday: 120, weekend: 120 }, limit_mb: null, windows: [] });
-    }
-    d._always = on;
+  // when the rule is in force: by its limits and windows, during its active windows, or all the time; the fields
+  // of the other modes are kept while the editor is open, in case the choice is switched back
+  const always = d._mode === 'always', sched = d._mode === 'schedule', uncounted = always || sched;
+  const setMode = mode => {
+    const kept = d._kept = d._kept || {
+      quota: { limit_min: { weekday: 120, weekend: 120 }, limit_mb: null, windows: [] },
+      schedule: { active_windows: [{ days: DAYS.map(x => x[0]), from: '23:00', to: '07:00' }] },
+    };
+    if (d._mode === 'quota') kept.quota = { limit_min: d.limit_min, limit_mb: d.limit_mb, windows: d.windows };
+    if (sched) kept.schedule = { active_windows: d.active_windows };
+    Object.assign(d, { limit_min: null, limit_mb: null, windows: [], active_windows: [] }, kept[mode]);
+    d._mode = mode;
+    if (mode === 'schedule') scheduleTargets(d);
     render();
   };
   const blockNote = tx('Блокирует классификатор трафика роутера: отдельный сайт может попасть в другую категорию, а VPN или зашифрованный DNS (DoH) на устройстве обходят блокировку.');
   const modeSection = h('section', {}, h('h2', {}, tx('Когда ограничивать')),
-    h('div', { class: 'seg-row' }, segmented([['quota', tx('По лимитам и времени суток')], ['always', tx('Всегда')]], always ? 'always' : 'quota', v => setAlways(v === 'always'), tx('Когда ограничивать'))),
+    h('div', { class: 'seg-row' }, segmented([['quota', tx('По лимитам')], ['schedule', tx('По часам')], ['always', tx('Всегда')]], d._mode, setMode, tx('Когда ограничивать'))),
+    sched ? [
+      windowsEditor(d.active_windows, { days: DAYS.map(x => x[0]), from: '23:00', to: '07:00' }),
+      h('p', { class: 'muted note' }, (throttle ? tx('В эти часы устройства замедлены, в остальное время — без ограничений.')
+        : tx('В эти часы выбранные приложения и категории заблокированы, в остальное время — без ограничений.') + ' ' + blockNote)
+        + ' ' + tx('Дни — когда интервал начинается: «Пт 23:00–07:00» — это ночь на субботу.'))] : null,
     always ? h('p', { class: 'muted note' }, throttle
       ? tx('Устройства замедлены постоянно. Снять замедление на время можно на вкладке «Сегодня».')
       : tx('Выбранные приложения и категории заблокированы постоянно. Открыть доступ на время можно на вкладке «Сегодня»: «Разрешить на 30 мин», «на 1 ч» или «до конца дня».') + ' ' + blockNote) : null);
 
-  const what = allTraffic
-    ? h('p', { class: 'muted note' }, tx('Считается весь трафик устройств группы — загрузка и отдача, по учёту самого роутера (классификатор приложений не нужен). Учитываются только зарегистрированные устройства. Трафик, пока устройства замедлены, в лимит не входит.'))
+  const what = allTraffic && sched
+    ? h('p', { class: 'muted note' }, tx('Замедляется весь интернет каждого устройства группы. Скорость отдельного приложения роутер ограничить не умеет.'))
+    : allTraffic ? h('p', { class: 'muted note' }, tx('Считается весь трафик устройств группы — загрузка и отдача, по учёту самого роутера (классификатор приложений не нужен). Учитываются только зарегистрированные устройства. Трафик, пока устройства замедлены, в лимит не входит.'))
     : [
       h('div', { class: 'subhead' }, tx('Категории')),
       chips(groups, t => categoryName(t.id, t.short)),
@@ -688,7 +720,7 @@ function ruleEditorBody() {
       chips(apps, t => t.short),
       field(tx('Найти приложение'), search, tx('Например: youtube, tiktok, roblox')),
       results,
-      h('p', { class: 'muted note' }, always && !throttle
+      h('p', { class: 'muted note' }, uncounted && !throttle
         ? tx('Категория блокирует все свои приложения — добавлять их отдельно не нужно.')
         : tx('Время всех выбранных категорий и приложений считается общим. Категория учитывает все свои приложения — добавлять их отдельно не нужно.')),
     ];
@@ -699,22 +731,23 @@ function ruleEditorBody() {
       field(tx('Для каких устройств'), h('select', { onchange: e => { d.group = e.target.value; } },
         S.cfg.groups.map(g => h('option', { value: g.id, selected: g.id === d.group ? 'selected' : null }, g.name + ' (' + tx('{0} устр.', g.hosts.length) + ')')))),
       h('div', { class: 'checks' }, check(tx('Правило включено'), { checked: d.enabled, onchange: e => { d.enabled = e.target.checked; } }))),
-    h('section', {}, h('h2', {}, always && !throttle ? tx('Что блокировать') : tx('Что считать')),
-      h('div', { class: 'seg-row' }, segmented([['apps', tx('Приложения и категории')], ['host', tx('Весь трафик')]], allTraffic ? 'host' : 'apps', v => setAllTraffic(v === 'host'), tx('Что считать'))),
+    h('section', {}, h('h2', {}, sched ? tx('Что ограничивать') : always && !throttle ? tx('Что блокировать') : tx('Что считать')),
+      h('div', { class: 'seg-row' }, segmented(sched ? [['apps', tx('Заблокировать приложения')], ['host', tx('Замедлить весь интернет')]]
+        : [['apps', tx('Приложения и категории')], ['host', tx('Весь трафик')]], allTraffic ? 'host' : 'apps', v => setAllTraffic(v === 'host'), sched ? tx('Что ограничивать') : tx('Что считать'))),
       what),
     modeSection,
-    always ? null : h('section', {}, h('h2', {}, tx('Лимиты в день')),
+    uncounted ? null : h('section', {}, h('h2', {}, tx('Лимиты в день')),
       limitBlock('limit_min', tx('Лимит времени'), tx('мин'), { weekday: 120, weekend: 120 }, 1440, 5),
       limitBlock('limit_mb', tx('Лимит трафика'), tx('МБ'), { weekday: 2048, weekend: 2048 }, 1048576, 256),
       h('p', { class: 'muted note' }, d.limit_min || d.limit_mb
         ? (throttle ? tx('Замедление включается, когда исчерпан любой из лимитов.') : tx('Доступ закрывается, когда исчерпан любой из лимитов.')) + ' ' + tx('Трафик считается вместе: загрузка и отдача; 1 ГБ = 1024 МБ.')
         : throttle ? tx('Без лимитов устройства замедлены вне интервалов ниже.') : tx('Без лимитов правило ограничивает только время суток (интервалы ниже).'))),
-    h('section', {}, h('h2', {}, allTraffic ? tx('Когда ограничение действует — замедлить устройства') : tx('Когда ограничение действует')), actionBlock),
-    always ? null : h('section', {}, h('h2', {}, throttle ? tx('Когда без замедления') : tx('Когда разрешено пользоваться')),
+    sched && !throttle ? null : h('section', {}, h('h2', {}, allTraffic ? tx('Когда ограничение действует — замедлить устройства') : tx('Когда ограничение действует')), actionBlock),
+    uncounted ? null : h('section', {}, h('h2', {}, throttle ? tx('Когда без замедления') : tx('Когда разрешено пользоваться')),
       d.windows.length ? null : h('p', { class: 'muted note bottom' }, !(d.limit_min || d.limit_mb) ? tx('Задайте лимит или хотя бы один интервал — или выберите «Всегда» выше.')
         : throttle ? tx('Весь день — пока не исчерпан лимит.') : tx('Весь день (в пределах лимита).')),
       windowsEditor(d.windows, { days: DAYS.map(x => x[0]), from: '07:00', to: '22:00' })),
-    always ? null : h('section', {}, h('h2', {}, tx('Дополнительно')),
+    uncounted ? null : h('section', {}, h('h2', {}, tx('Дополнительно')),
       field(tx('Порог активной минуты, КБ'), h('input', { type: 'number', min: 1, step: 64, placeholder: ' ', value: d.threshold_bytes ? Math.round(d.threshold_bytes / 1024) : '', oninput: e => { const v = parseInt(e.target.value, 10); d.threshold_bytes = v > 0 ? v * 1024 : 0; } }),
         tx('Пусто — общий порог из «Настроек»'), 'narrow')),
   ];
@@ -798,11 +831,13 @@ async function saveDraft() {
   if (!d.targets.length) { draftFail(tx('Выберите хотя бы одно приложение или категорию')); return; }
   const isNew = d._new;
   // "by limits" without any limit or window would be in force all the time: that is the "always" choice
-  if (!d._always && isAlways(d)) { draftFail(tx('Задайте лимит времени, лимит трафика или интервал — или выберите «Всегда».')); return; }
+  if (d._mode === 'schedule' && !isScheduled(d)) { draftFail(tx('Добавьте хотя бы один интервал времени')); return; }
+  if (d._mode === 'quota' && isAlways(d)) { draftFail(tx('Задайте лимит времени, лимит трафика или интервал — или выберите «Всегда».')); return; }
   delete d._new;
   delete d._appTargets;
-  delete d._always;
-  delete d._quota;
+  delete d._mode;
+  delete d._kept;
+  if (!isScheduled(d)) delete d.active_windows;
   if (!d.threshold_bytes) delete d.threshold_bytes;
   if (!d.limit_min) delete d.limit_min;
   if (!d.limit_mb) delete d.limit_mb;
@@ -1038,7 +1073,7 @@ function viewHistory() {
 // why a rule or a schedule entry stopped acting (store.Cause*)
 const RULE_CAUSE = {
   paused: 'Пауза или сервис выключен', disabled: 'Правило выключено', deleted: 'Правило удалено',
-  unblock: 'Разблокировано на сегодня', allow: 'Разрешено на время', day: 'Начались новые сутки', window: 'Начался разрешённый интервал',
+  unblock: 'Разблокировано на сегодня', allow: 'Разрешено на время', day: 'Начались новые сутки', window: 'Начался разрешённый интервал', schedule: 'Интервал правила закончился',
   limit: 'Лимит увеличен', cancel: 'Ручная блокировка отменена', changed: 'Настройки правила изменены',
 };
 const QOS_CAUSE = {
