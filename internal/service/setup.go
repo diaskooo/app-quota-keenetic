@@ -70,18 +70,20 @@ func (s *Service) EnableNTCE(ctx context.Context) error {
 
 // SetPublish publishes the page on KeenDNS (on) or removes the publication: the router's reverse proxy
 // enforce.ProxyName to this service, reachable from the internet over HTTPS, with the page's own sign-in.
+// Removing a publication that is already gone succeeds. The browser's disconnect does not interrupt it: a page
+// opened through the proxy loses its connection once the proxy changes.
 func (s *Service) SetPublish(ctx context.Context, on bool) error {
-	ctx, cancel := context.WithTimeout(ctx, cycleTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cycleTimeout)
 	defer cancel()
 	s.mu.Lock()
 	listen := s.cfg.Listen
 	s.mu.Unlock()
+	rs, err := s.r.State(ctx)
+	if err != nil {
+		return fmt.Errorf("состояние роутера: %w", err)
+	}
 	var p *router.Proxy
 	if on {
-		rs, err := s.r.State(ctx)
-		if err != nil {
-			return fmt.Errorf("состояние роутера: %w", err)
-		}
 		if rs.KeenDNS == "" {
 			return ErrNoKeenDNS
 		}
@@ -89,18 +91,29 @@ func (s *Service) SetPublish(ctx context.Context, on bool) error {
 			return err
 		}
 	}
-	if err := s.r.SetProxy(ctx, enforce.ProxyName, p); err != nil {
-		return fmt.Errorf("прокси %s: %w", enforce.ProxyName, err)
+	_, exists := rs.Proxies[enforce.ProxyName]
+	if on || exists {
+		if err := s.r.SetProxy(ctx, enforce.ProxyName, p); err != nil {
+			return fmt.Errorf("прокси %s: %w", enforce.ProxyName, err)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// the status follows from the change itself: reading the router once more could fail and leave the old one
+	rs.Proxies = map[string]router.Proxy{}
+	if on {
+		rs.Proxies[enforce.ProxyName] = *p
+	}
+	s.status.Publish = publishStatus(rs, s.cfg.Listen)
+	if !on && !exists {
+		return nil
+	}
 	text := "Доступ из интернета через KeenDNS включён."
 	if !on {
 		text = "Доступ из интернета через KeenDNS выключен."
 	}
 	s.log.Print(text)
 	s.status.Events = appendEvent(s.status.Events, s.now(), text)
-	s.refreshLocked(ctx)
 	return nil
 }
 

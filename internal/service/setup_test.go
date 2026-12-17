@@ -130,6 +130,62 @@ func TestSetPublish(t *testing.T) {
 	}
 }
 
+func TestUnpublishWhenProxyIsAlreadyGone(t *testing.T) {
+	f := trafficFake()
+	f.St.KeenDNS = "example.keenetic.name"
+	svc := newTrafficService(t, f)
+	if err := svc.SetPublish(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	// removed in the router's web panel: the router answers "no such proxy" to one more removal
+	delete(f.St.Proxies, "appquota")
+	f.ProxyErr = errors.New(`Http::Manager: no such proxy: "appquota"`)
+	if err := svc.SetPublish(context.Background(), false); err != nil {
+		t.Errorf("SetPublish(false): %v, want success: there is nothing to remove", err)
+	}
+	if p := svc.Status().Publish; p.On || p.KeenDNS == "" {
+		t.Errorf("publish status = %+v, want off with the KeenDNS name", p)
+	}
+}
+
+// disconnectingRouter drops the browser's request as soon as the proxy changes: the page was opened through it.
+type disconnectingRouter struct {
+	*router.Fake
+	disconnect context.CancelFunc
+}
+
+func (r disconnectingRouter) State(ctx context.Context) (router.State, error) {
+	if err := ctx.Err(); err != nil {
+		return router.State{}, err
+	}
+	return r.Fake.State(ctx)
+}
+
+func (r disconnectingRouter) SetProxy(ctx context.Context, name string, p *router.Proxy) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	defer r.disconnect()
+	return r.Fake.SetProxy(ctx, name, p)
+}
+
+func TestUnpublishFromThePublishedPage(t *testing.T) {
+	f := trafficFake()
+	f.St.KeenDNS = "example.keenetic.name"
+	svc := newTrafficService(t, f)
+	if err := svc.SetPublish(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.r = disconnectingRouter{f, cancel}
+	if err := svc.SetPublish(ctx, false); err != nil {
+		t.Fatalf("SetPublish(false): %v", err)
+	}
+	if svc.Status().Publish.On {
+		t.Error("status still says published after the removal")
+	}
+}
+
 func TestSetPublishWithoutKeenDNS(t *testing.T) {
 	f := trafficFake()
 	svc := newTrafficService(t, f)
